@@ -1,43 +1,50 @@
-# Altis Pharma — base da plataforma (Fase 1)
+# Altis Pharma — plataforma (Fase 1 + telas funcionais)
 
-Ponto de partida técnico para a plataforma B2B descrita na *Especificação técnica e funcional v2.0*.
-Não é o sistema pronto: é o **núcleo que mais costuma dar errado** em projetos assim, já implementado e testado,
-para servir de referência ao fornecedor contratado e de régua na avaliação das propostas.
+Base técnica da plataforma B2B descrita na *Especificação técnica e funcional v2.0*.
+Tem as três telas do protótipo funcionando sobre um banco PostgreSQL real, com as regras
+críticas de estoque e isolamento entre clientes testadas. Ainda **não é o sistema pronto para produção**:
+veja "O que ainda falta".
 
-## O que já está aqui
+## Telas
 
-| Parte | Arquivo | O que faz |
+| Endereço | Quem usa | O que funciona |
 | --- | --- | --- |
-| Modelo de dados | `db/migrations/001_init.sql` | ~25 tabelas: empresas, usuários, cadastro, catálogo, CDs, lotes, saldo por CD + lote, movimentações, pedidos, reservas, títulos, NF-e, frete, auditoria |
-| Isolamento entre clientes | mesmo arquivo, seção RLS | Políticas de Row Level Security no PostgreSQL: mesmo com um bug na aplicação, a empresa B não lê nem grava dados da empresa A |
-| Reserva de estoque | `src/server/estoque/reserva.ts` | Reserva transacional com trava de linha, FEFO, bloqueio de lotes perto do vencimento e de SKUs sem liberação regulatória |
-| Confirmação e cancelamento de pedido | `src/server/pedidos/confirmar.ts` | Validação de dono, idempotência (clique duplo não gera pedido duplo), aprovação por valor, histórico e auditoria |
-| Permissões | `src/server/auth/permissoes.ts` | Checagem no servidor por perfil de cliente e por permissão interna |
-| API | `src/app/api/pedidos/[id]/confirmar/route.ts` | Endpoint Next.js que usa os serviços acima |
-| Testes | `tests/regras-criticas.test.ts` | 14 testes contra PostgreSQL real cobrindo os critérios de aceite da seção 15 |
+| `/` | Público | Catálogo sem preço, filtro por categoria, solicitação de cadastro com validação de CNPJ |
+| `/entrar` | Todos | Login de teste com dois usuários de demonstração (cliente e equipe Altis) |
+| `/portal` | Cliente | Catálogo com preço da tabela (ou de oferta) e estoque real, carrinho, frete pelo CEP, pedido com reserva de estoque, **botão que envia o pedido ao WhatsApp da Altis**, **sino de avisos** (ofertas e mudanças de pedido), lista de pedidos e cancelamento |
+| `/admin` | Equipe Altis | Indicadores, **pedidos aguardando Pix com o botão "Pix recebido"**, aprovação de pedidos grandes, **publicação de ofertas que avisam só clientes aprovados**, estoque por CD e lote, liberação/bloqueio de SKU, aprovação de cadastros |
 
-## Garantias que os testes comprovam
+## Pagamento pelo WhatsApp e ofertas
 
-- 50 compras simultâneas disputando 10 unidades: exatamente 10 confirmam, 40 recebem "estoque insuficiente".
-- Pedido que não cabe não deixa nada meio reservado.
-- FEFO: sai primeiro o lote que vence antes; lote com menos de 30 dias de validade não é vendido.
-- SKU sem liberação regulatória não é reservado.
-- Empresa B não confirma nem enxerga pedido da empresa A, mesmo sabendo o id e mesmo com consulta sem filtro.
-- Perfil "consulta" não cria pedido.
-- Reenvio com a mesma chave de idempotência não reserva em dobro.
-- Cancelamento libera a reserva.
+1. O cliente fecha o carrinho: o pedido é gravado e o estoque reservado na hora.
+2. Aparece o botão **Enviar no WhatsApp**, que abre o WhatsApp do cliente com a mensagem pronta
+   (cliente, CNPJ, itens, frete, total, CEP) para o número em `ALTIS_WHATSAPP`.
+3. A Altis responde com a chave Pix. Quando o dinheiro cai, alguém marca **Pix recebido** no painel;
+   o pedido vira "Confirmado" e o cliente é avisado no sino.
+4. Ofertas publicadas no painel aparecem no sino de **todos os clientes com cadastro aprovado** (e só deles).
+   Com produto e preço, o preço de oferta já vale no carrinho até o fim da validade.
+
+O link do WhatsApp (wa.me) é gratuito e não exige conta na Meta. Para a Altis receber pedidos ou mandar
+ofertas pelo WhatsApp automaticamente, o próximo passo é a WhatsApp Business API (tem custo por conversa e,
+para ofertas, exige consentimento do cliente pela LGPD; a coluna `empresa.aceita_ofertas_externas` já existe).
+
+## Regras garantidas por testes (49 testes, PostgreSQL real)
+
+- 50 compras simultâneas disputando 10 unidades: exatamente 10 confirmam.
+- Pedido sai de um único CD que tenha todos os itens; se nenhum tiver, nada é gravado.
+- Preço vem sempre da tabela da empresa no servidor; o navegador não manda preço.
+- FEFO: sai primeiro o lote que vence antes; lote com menos de 30 dias não é vendido.
+- SKU bloqueado não aparece no site nem entra em pedido.
+- Empresa B não vê nem confirma pedido da empresa A, mesmo com consulta sem filtro (RLS).
+- Reenvio com a mesma chave (clique duplo) não cria pedido duplicado.
+- Cancelamento devolve a reserva ao estoque.
+- Cliente não acessa ações do painel; funcionário sem a permissão específica também não.
+- Liberação de SKU e decisão de cadastro exigem justificativa e ficam na auditoria.
+- Cookie de sessão adulterado é recusado; usuário desativado perde acesso na hora.
+- A mensagem do WhatsApp traz cliente, itens e total corretos; outra empresa não gera o link de um pedido que não é dela.
+- Só funcionário com permissão marca "Pix recebido"; pedido grande precisa ser aprovado antes.
+- Oferta avisa apenas empresas aprovadas; uma empresa não vê os avisos da outra; encerrar a oferta volta o preço de tabela.
 - Movimentações e auditoria não podem ser alteradas nem apagadas.
-- O banco recusa reservado > físico e produto liberado sem peso/dimensões.
-
-## O que ainda falta (para o fornecedor)
-
-- **Autenticação**: `src/server/auth/sessao.ts` é um ponto de integração vazio. Ligar ao provedor escolhido com Argon2id, MFA e cookies seguros.
-- Telas do site, portal e painel, seguindo o protótipo.
-- Cadastro e análise de clientes, upload privado de documentos.
-- Transferências entre CDs, ajustes e inventário (o modelo já suporta).
-- Integrações: frete (Frenet ou outro), pagamento, ERP/fiscal, e-mail.
-- Job que libera reservas expiradas (`liberarReservasDoPedido` já existe; falta o agendador).
-- CI/CD, ambientes, monitoramento, backups.
 
 ## Como rodar
 
@@ -45,21 +52,48 @@ Requisitos: Node.js 22+ e PostgreSQL 16+.
 
 ```bash
 npm install
-cp .env.example .env              # ajuste as URLs
+cp .env.example .env              # ajuste as URLs e o SESSION_SECRET
 createdb altis
 npm run db:migrar                 # usa DATABASE_ADMIN_URL
-npm test                          # recria o banco altis_teste e roda os testes
-npm run dev                       # http://localhost:3000
+npm run db:seed                   # dados fictícios de demonstração
+npm test                          # recria o banco altis_teste e roda os 49 testes
+npm run build && npm start        # http://localhost:3000
 ```
 
-A aplicação conecta com o papel `altis_app`, criado pela migração. **Troque a senha padrão** antes de qualquer
-ambiente compartilhado. Esse papel não é superusuário — é isso que faz o RLS valer.
+Entre em `/entrar` e escolha **Cliente — Ana** ou **Equipe Altis — Carla**.
+
+## O que ainda falta (para o fornecedor)
+
+- **Login real** (e-mail, senha Argon2id, verificação em duas etapas, recuperação de senha).
+  O login de teste (`/api/dev/entrar`) só existe com `ALLOW_DEV_LOGIN=true` e deve ser **removido** antes de produção.
+  `src/server/auth/sessao.ts` já lê o perfil do banco a cada requisição; só o jeito de criar o cookie muda.
+- **Frete real**: `src/server/logistica/frete.ts` é uma simulação com valores fictícios. Trocar pela API do agregador (ex.: Frenet).
+- **Nota fiscal** (integração com ERP), **upload de documentos** do cadastro, **e-mails**.
+- Opcional: Pix com QR Code e baixa automática; WhatsApp Business API para receber pedidos e enviar ofertas sem depender do toque do cliente.
+- Módulos marcados como "em breve" no menu: financeiro, documentos fiscais, usuários da empresa,
+  produtos e preços, pedidos (lado Altis), transferências entre CDs, auditoria.
+- Job que libera reservas não pagas em 3 dias (`liberarReservasDoPedido` já existe).
+- Limite de tentativas e captcha no cadastro público, CI/CD, monitoramento, backups.
+
+## Estrutura
+
+```
+db/migrations/        esquema, RLS, regras append-only
+scripts/              migrar.ts, seed.ts (dados de demonstração)
+src/server/           regras de negócio (independem das telas)
+  auth/               sessão e permissões
+  estoque/            reserva FEFO com trava de linha
+  pedidos/            carrinho → pedido, confirmação, cancelamento, mensagem do WhatsApp
+  ofertas/            ofertas e sino de avisos
+  catalogo/  admin/  cadastro/  logistica/
+src/app/              telas (Next.js) e rotas da API
+src/components/       partes das telas
+tests/                testes contra PostgreSQL real
+```
 
 ## Decisões técnicas
 
-- **SQL puro + `pg`** em vez de ORM: as regras de concorrência e RLS ficam explícitas e auditáveis.
-  Trocar por Prisma ou Drizzle depois é possível sem mudar o modelo.
-- **Dinheiro em centavos** (`bigint`), nunca `float`.
-- **Saldo nunca é alterado sem movimentação** correspondente.
-- **Três barreiras contra venda acima do estoque**: trava de linha, ordem fixa de travamento (evita deadlock)
-  e restrição `CHECK` no banco.
+- **SQL puro + `pg`** em vez de ORM: concorrência e RLS ficam explícitas e auditáveis.
+- **Dinheiro em centavos** (`bigint`). **Saldo nunca muda sem movimentação** registrada.
+- **Três barreiras contra venda acima do estoque**: trava de linha, ordem fixa de travamento e restrição `CHECK` no banco.
+- A aplicação conecta com o papel `altis_app` (não é superusuário), por isso o RLS vale. **Troque a senha padrão.**

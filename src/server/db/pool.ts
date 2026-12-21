@@ -17,7 +17,9 @@ export type PermissaoInterna =
   | "cliente.aprovar"
   | "pedido.aprovar"
   | "pedido.cancelar"
-  | "auditoria.ler";
+  | "auditoria.ler"
+  | "pagamento.confirmar"
+  | "oferta.publicar";
 
 let pool: Pool | undefined;
 
@@ -61,4 +63,13 @@ export async function comContexto<T>(ctx: ContextoRequisicao, fn: (db: PoolClien
   } finally {
     client.release();
   }
+}
+
+/**
+ * Contexto do próprio sistema, para operações sem usuário logado que precisam
+ * passar pelo RLS: carregar a sessão e receber uma solicitação de cadastro.
+ * Use só em funções de servidor revisadas; nunca exponha diretamente a uma rota.
+ */
+export function comSistema<T>(fn: (db: PoolClient) => Promise<T>): Promise<T> {
+  return comContexto({ tipo: "interno", usuarioId: "", permissoes: new Set() }, fn);
 }

@@ -2,7 +2,7 @@ import { Client, Pool } from "pg";
 import { migrar } from "../scripts/migrar";
 import { setPoolForTests, type ContextoRequisicao } from "@/server/db/pool";
 
-const ADMIN = process.env.TEST_DATABASE_ADMIN_URL ?? "postgres://postgres@localhost:5432/altis_teste";
+const ADMIN = process.env.TEST_DATABASE_ADMIN_URL ?? "postgres://rebecasales@localhost:5432/altis_teste";
 const APP = process.env.TEST_DATABASE_URL ?? "postgres://altis_app:troque-esta-senha@localhost:5432/altis_teste";
 
 /** Recria o banco de teste do zero e aplica as migrações. */
