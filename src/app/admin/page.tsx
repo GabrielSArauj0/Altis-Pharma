@@ -44,6 +44,8 @@ export default async function Admin() {
           { rotulo: "Pedidos e Pix", href: "/admin#pedidos" },
           { rotulo: "Ofertas", href: "/admin#ofertas" },
           { rotulo: "Cadastros de clientes", href: "/admin#cadastros" },
+          { rotulo: "Clientes aprovados", href: "/admin/clientes" },
+          ...(ctx.permissoes.has("usuario.administrar") ? [{ rotulo: "Usuários e acessos", href: "/admin/usuarios" }] : []),
           { rotulo: "Produtos e preços", href: "/admin#produtos" },
           { rotulo: "Entrada de estoque", href: "/admin#entrada-estoque" },
         ]}

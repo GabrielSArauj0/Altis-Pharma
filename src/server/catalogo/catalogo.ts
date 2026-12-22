@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { getPool, comContexto, type ContextoRequisicao } from "../db/pool";
-import { AcessoNegadoError } from "../auth/permissoes";
+import { AcessoNegadoError, exigirPermissaoInterna } from "../auth/permissoes";
 
 /** Validade mínima para um lote contar como vendável (mesma regra da reserva). */
 export const DIAS_MINIMOS_VALIDADE = 30;
@@ -109,14 +109,12 @@ export async function precosVigentes(db: PoolClient, empresaId: string, produtoI
   return tabela;
 }
 
-/** Catálogo do portal: só produtos liberados, com preço da empresa e disponível somado nos CDs ativos. */
-export async function listarCatalogoCliente(ctx: ContextoRequisicao): Promise<ProdutoCliente[]> {
-  if (ctx.tipo !== "cliente") throw new AcessoNegadoError();
-  return comContexto(ctx, async (db) => {
-    const precos = await precosDeTabela(db, ctx.empresaId);
-    if (precos.size === 0) return [];
-    const ofertas = await ofertasAtivasPorProduto(db, [...precos.keys()]);
-    const { rows } = await db.query<Omit<ProdutoPublico, "oferta" | "vendas"> & { disponivel: string }>(
+/** Regra única de preço, oferta e estoque usada pelo cliente e pela prévia administrativa. */
+async function listarProdutosPorEmpresa(db: PoolClient, empresaId: string): Promise<ProdutoCliente[]> {
+  const precos = await precosDeTabela(db, empresaId);
+  if (precos.size === 0) return [];
+  const ofertas = await ofertasAtivasPorProduto(db, [...precos.keys()]);
+  const { rows } = await db.query<Omit<ProdutoPublico, "oferta" | "vendas"> & { disponivel: string }>(
     `SELECT p.id, p.sku, p.descricao, p.apresentacao, p.imagem_url AS "imagemUrl", c.nome AS categoria,
               coalesce(sum(s.fisico - s.reservado - s.bloqueado - s.avariado)
                        FILTER (WHERE l.status = 'liberado' AND l.validade >= current_date + $2::int AND cd.ativo), 0) AS disponivel
@@ -128,19 +126,31 @@ export async function listarCatalogoCliente(ctx: ContextoRequisicao): Promise<Pr
         WHERE p.liberado_venda AND p.ativo AND p.id = ANY($1)
         GROUP BY p.id, c.nome
         ORDER BY c.nome, p.descricao`,
-      [[...precos.keys()], DIAS_MINIMOS_VALIDADE],
-    );
-    return rows.map((r) => {
-      const tabela = precos.get(r.id)!;
-      const o = ofertas.get(r.id);
-      const comOferta = o && o.precoCentavos < tabela ? o : null;
-      return {
-        ...r,
-        disponivel: Number(r.disponivel),
-        precoTabelaCentavos: tabela,
-        precoCentavos: comOferta ? comOferta.precoCentavos : tabela,
-        oferta: comOferta ? { titulo: comOferta.titulo, fim: comOferta.fim } : null,
-      };
-    });
+    [[...precos.keys()], DIAS_MINIMOS_VALIDADE],
+  );
+  return rows.map((r) => {
+    const tabela = precos.get(r.id)!;
+    const o = ofertas.get(r.id);
+    const comOferta = o && o.precoCentavos < tabela ? o : null;
+    return { ...r, disponivel: Number(r.disponivel), precoTabelaCentavos: tabela,
+      precoCentavos: comOferta ? comOferta.precoCentavos : tabela,
+      oferta: comOferta ? { titulo: comOferta.titulo, fim: comOferta.fim } : null };
+  });
+}
+
+/** Catálogo do portal: só produtos liberados, com preço da empresa e disponível somado nos CDs ativos. */
+export async function listarCatalogoCliente(ctx: ContextoRequisicao): Promise<ProdutoCliente[]> {
+  if (ctx.tipo !== "cliente") throw new AcessoNegadoError();
+  return comContexto(ctx, (db) => listarProdutosPorEmpresa(db, ctx.empresaId));
+}
+
+/** Prévia interna do catálogo de um cliente, com verificação da permissão de análise cadastral. */
+export async function listarCatalogoClienteComoAdmin(ctx: ContextoRequisicao, empresaId: string): Promise<ProdutoCliente[]> {
+  if (ctx.tipo !== "interno") throw new AcessoNegadoError();
+  exigirPermissaoInterna(ctx, "cliente.aprovar");
+  return comContexto(ctx, async (db) => {
+    const empresa = await db.query(`SELECT 1 FROM empresa WHERE id=$1 AND tipo='cliente'`, [empresaId]);
+    if (!empresa.rowCount) throw new AcessoNegadoError("Cliente não encontrado");
+    return listarProdutosPorEmpresa(db, empresaId);
   });
 }

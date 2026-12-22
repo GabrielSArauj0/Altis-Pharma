@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { comSistema } from "@/server/db/pool";
 import { assinarSessao, COOKIE_SESSAO } from "@/server/auth/sessao";
 import { lerJson } from "@/server/http";
@@ -19,30 +18,20 @@ export async function POST(req: Request) {
       return Response.json({ erro: "Use uma conta Google com e-mail verificado." }, { status: 401 });
     }
     const email = googleUser.email.trim().toLowerCase();
-    const emailAdmin = process.env.ALTIS_ADMIN_EMAIL?.trim().toLowerCase();
-    if (emailAdmin && email === emailAdmin) {
-      const usuarioAdmin = await comSistema(async (db) => {
-        let usuario = (await db.query<{ id: string; firebase_uid: string | null; ativo: boolean }>(
-          `SELECT id, firebase_uid, ativo FROM usuario WHERE email = $1 FOR UPDATE`, [email],
-        )).rows[0];
-        if (usuario && (!usuario.ativo || (usuario.firebase_uid && usuario.firebase_uid !== googleUser.localId))) return null;
-        if (!usuario) {
-          usuario = (await db.query<{ id: string; firebase_uid: string | null; ativo: boolean }>(
-            `INSERT INTO usuario (email, hash_senha, firebase_uid) VALUES ($1,$2,$3)
-             RETURNING id, firebase_uid, ativo`,
-            [email, `firebase:${randomBytes(32).toString("hex")}`, googleUser.localId],
-          )).rows[0];
-        } else if (!usuario.firebase_uid) {
-          await db.query(`UPDATE usuario SET firebase_uid = $2 WHERE id = $1`, [usuario.id, googleUser.localId]);
-        }
-        const adminUser = usuario;
-        if (!adminUser) return null;
-        return adminUser.id;
-      });
-      if (!usuarioAdmin) return Response.json({ erro: "Esta conta não pode acessar o painel Altis." }, { status: 403 });
+    const usuarioInterno = await comSistema(async (db) => {
+      const u = (await db.query<{ id: string; firebase_uid: string | null }>(
+        `SELECT u.id, u.firebase_uid FROM usuario u
+         JOIN usuario_acesso_interno a ON a.usuario_id = u.id AND a.ativo
+         WHERE u.email = $1 AND u.ativo LIMIT 1 FOR UPDATE OF u`, [email],
+      )).rows[0];
+      if (!u || (u.firebase_uid && u.firebase_uid !== googleUser.localId)) return null;
+      if (!u.firebase_uid) await db.query(`UPDATE usuario SET firebase_uid = $2 WHERE id = $1 AND firebase_uid IS NULL`, [u.id, googleUser.localId]);
+      return u.id;
+    });
+    if (usuarioInterno) {
       const seguro = new URL(req.url).protocol === "https:";
       const resposta = Response.json({ destino: "/admin" });
-      resposta.headers.append("Set-Cookie", `${COOKIE_SESSAO}=${assinarSessao(usuarioAdmin)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${seguro ? "; Secure" : ""}`);
+      resposta.headers.append("Set-Cookie", `${COOKIE_SESSAO}=${assinarSessao(usuarioInterno)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${seguro ? "; Secure" : ""}`);
       return resposta;
     }
     const usuario = await comSistema(async (db) => {

@@ -19,7 +19,8 @@ export type PermissaoInterna =
   | "pedido.cancelar"
   | "auditoria.ler"
   | "pagamento.confirmar"
-  | "oferta.publicar";
+  | "oferta.publicar"
+  | "usuario.administrar";
 
 let pool: Pool | undefined;
 

@@ -37,7 +37,7 @@ export function verificarSessao(valor: string | undefined): string | null {
 const PERMISSOES_POR_PERFIL: Record<string, PermissaoInterna[]> = {
   superadmin: [
     "estoque.ajustar", "estoque.transferir", "produto.liberar_venda", "cliente.aprovar",
-    "pedido.aprovar", "pedido.cancelar", "auditoria.ler", "pagamento.confirmar", "oferta.publicar",
+    "pedido.aprovar", "pedido.cancelar", "auditoria.ler", "pagamento.confirmar", "oferta.publicar", "usuario.administrar",
   ],
   tecnico: ["produto.liberar_venda", "auditoria.ler"],
   interno: ["estoque.ajustar", "estoque.transferir", "cliente.aprovar", "pedido.aprovar", "pedido.cancelar", "pagamento.confirmar", "oferta.publicar"],
@@ -49,29 +49,23 @@ const PERMISSOES_POR_PERFIL: Record<string, PermissaoInterna[]> = {
  */
 export async function contextoDoUsuario(usuarioId: string): Promise<ContextoRequisicao | null> {
   return comSistema(async (db) => {
-    const emailAdmin = process.env.ALTIS_ADMIN_EMAIL?.trim().toLowerCase();
-    if (emailAdmin) {
-      const admin = (await db.query<{ id: string }>(
-        `SELECT id FROM usuario WHERE id = $1 AND email = $2 AND ativo`, [usuarioId, emailAdmin],
-      )).rows[0];
-      if (admin) return { tipo: "interno", usuarioId: admin.id, permissoes: new Set(PERMISSOES_POR_PERFIL.superadmin) };
+    const acessoInterno = (await db.query<{ perfil: string }>(
+      `SELECT a.perfil FROM usuario_acesso_interno a JOIN usuario u ON u.id = a.usuario_id
+        WHERE a.usuario_id = $1 AND a.ativo AND u.ativo`, [usuarioId],
+    )).rows[0];
+    if (acessoInterno) {
+      return { tipo: "interno", usuarioId, permissoes: new Set(PERMISSOES_POR_PERFIL[acessoInterno.perfil] ?? []) };
     }
-    const { rows } = await db.query<{ empresa_id: string; perfil: string; tipo: string }>(
-      `SELECT v.empresa_id, v.perfil::text, e.tipo
-         FROM usuario u
-         JOIN vinculo_usuario_empresa v ON v.usuario_id = u.id AND v.ativo
+    const { rows } = await db.query<{ empresa_id: string; perfil: string }>(
+      `SELECT v.empresa_id, v.perfil::text
+         FROM usuario u JOIN vinculo_usuario_empresa v ON v.usuario_id = u.id AND v.ativo
          JOIN empresa e ON e.id = v.empresa_id
-        WHERE u.id = $1 AND u.ativo
-          AND (e.tipo = 'altis' OR e.status = 'aprovado')
-        ORDER BY CASE WHEN e.tipo = 'altis' THEN 0 ELSE 1 END
+        WHERE u.id = $1 AND u.ativo AND e.tipo = 'cliente' AND e.status = 'aprovado'
         LIMIT 1`,
       [usuarioId],
     );
     const v = rows[0];
     if (!v) return null;
-    if (v.tipo === "altis") {
-      return { tipo: "interno", usuarioId, permissoes: new Set(PERMISSOES_POR_PERFIL[v.perfil] ?? []) };
-    }
     return { tipo: "cliente", usuarioId, empresaId: v.empresa_id, perfil: v.perfil as PerfilCliente };
   });
 }

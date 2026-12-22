@@ -1,7 +1,7 @@
 /**
  * Itens demonstrativos solicitados para compor a vitrine local.
  * Preços são provisórios, gerados para apresentação; nenhum estoque é criado.
- * Execute com `node --env-file=.env ./node_modules/tsx/dist/cli.mjs scripts/adicionar-produtos-vitrine.ts`.
+ * Execute com `node --env-file=.env ./node_modules/tsx/dist/cli.mjs scripts/adicionar-produtos-vitrine.ts email@altis.com`.
  */
 import { comContexto, comSistema } from "../src/server/db/pool";
 import { contextoDoUsuario } from "../src/server/auth/sessao";
@@ -25,8 +25,8 @@ const itens = [
 ];
 
 async function principal() {
-  const email = process.env.ALTIS_ADMIN_EMAIL?.trim().toLowerCase();
-  if (!email) throw new Error("ALTIS_ADMIN_EMAIL ausente");
+  const email = process.argv[2]?.trim().toLowerCase();
+  if (!email) throw new Error("Informe o e-mail do usuário interno como argumento.");
   const usuarioId = await comSistema(async (db) => (await db.query<{ id: string }>(`SELECT id FROM usuario WHERE lower(email)=$1 AND ativo LIMIT 1`, [email])).rows[0]?.id);
   if (!usuarioId) throw new Error("Conta administrativa não encontrada no banco local");
   const ctx = await contextoDoUsuario(usuarioId);
