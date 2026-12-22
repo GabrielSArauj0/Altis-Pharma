@@ -30,10 +30,11 @@ export const dataCurta = (iso: string) =>
   new Date(iso).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" });
 
 export const formatarCnpj = (c: string) => c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+export const formatarCpf = (c: string) => c.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
 
 /** Chamada JSON às rotas da API, devolvendo a mensagem de erro do servidor. */
-export async function enviar<T = unknown>(url: string, corpo: unknown, cabecalhos: Record<string, string> = {}): Promise<T> {
-  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...cabecalhos }, body: JSON.stringify(corpo) });
+export async function enviar<T = unknown>(url: string, corpo: unknown, cabecalhos: Record<string, string> = {}, method = "POST"): Promise<T> {
+  const r = await fetch(url, { method, headers: { "content-type": "application/json", ...cabecalhos }, body: JSON.stringify(corpo) });
   const json = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((json as { erro?: string }).erro ?? "Não foi possível concluir. Tente de novo.");
   return json as T;

@@ -4,14 +4,18 @@ import { listarCatalogoCliente } from "@/server/catalogo/catalogo";
 import { listarPedidosDoCliente, dadosDoCliente } from "@/server/pedidos/carrinho";
 import { MenuLateral } from "@/components/MenuLateral";
 import { Carrinho } from "@/components/portal/Carrinho";
-import { PedidosCliente } from "@/components/portal/PedidosCliente";
 import { Sino } from "@/components/portal/Sino";
 import { listarNotificacoes } from "@/server/ofertas/ofertas";
 import { reais, STATUS_CADASTRO } from "@/lib/rotulos";
+import { OfertasDoDia } from "@/components/portal/OfertasDoDia";
+import { PreferenciaEmail } from "@/components/portal/PreferenciaEmail";
+import { AtalhoCarrinho } from "@/components/portal/AtalhoCarrinho";
+import { linkWhatsApp, numeroWhatsAppAltis } from "@/server/pedidos/whatsapp";
 
 export const dynamic = "force-dynamic";
 
-export default async function Portal() {
+export default async function Portal({ searchParams }: { searchParams: Promise<{ adicionar?: string }> }) {
+  const { adicionar } = await searchParams;
   const ctx = await obterContextoOpcional();
   if (!ctx) redirect("/entrar");
   if (ctx.tipo !== "cliente") redirect("/admin");
@@ -23,16 +27,18 @@ export default async function Portal() {
   const aprovado = empresa?.status === "aprovado";
   const emAndamento = pedidos.filter((p) => !["entregue", "cancelado", "devolvido"].includes(p.status));
   const aPagar = pedidos.filter((p) => p.status === "aguardando_pagamento").reduce((a, p) => a + p.totalCentavos, 0);
+  const suporteHref = linkWhatsApp(numeroWhatsAppAltis() ?? "5585998279694", "Olá! Preciso de suporte com a Altis Pharma.");
 
   return (
     <div className="app">
       <MenuLateral
         itens={[
-          { rotulo: "Catálogo e pedido", href: "/portal", atual: true },
-          { rotulo: "Meus pedidos", href: "/portal#pedidos" },
-          { rotulo: "Financeiro" },
-          { rotulo: "Documentos fiscais" },
-          { rotulo: "Usuários da empresa" },
+          { rotulo: "Produtos", href: "/portal#catalogo", atual: true },
+          { rotulo: "Catálogo em PDF", href: "/catalogo.pdf" },
+          { rotulo: "Suporte via WhatsApp", href: suporteHref },
+          { rotulo: "Carrinho", href: "/portal/carrinho" },
+          { rotulo: "Ofertas do dia", href: "/portal#ofertas" },
+          { rotulo: "Meus pedidos", href: "/portal/pedidos" },
         ]}
         rodape={
           <>
@@ -43,12 +49,14 @@ export default async function Portal() {
         }
       />
       <main className="conteudo">
-        <div style={{ display: "flex", gap: 16, alignItems: "center", justifyContent: "space-between" }}>
-          <div className="aviso-demo" style={{ borderRadius: 8, textAlign: "left", flex: 1 }}>
-            Ambiente de demonstração. Frete simulado; pagamento por Pix combinado no WhatsApp.
+        <header className="page-cabecalho">
+          <div><span className="page-eyebrow">ÁREA DO CLIENTE</span><h1>Catálogo e compras</h1><p>Encontre produtos, acompanhe ofertas e faça pedidos para sua empresa.</p></div>
+          <div className="portal-cabecalho-acoes">
+            <AtalhoCarrinho />
+            <Sino itens={avisos.itens} naoLidas={avisos.naoLidas} />
           </div>
-          <Sino itens={avisos.itens} naoLidas={avisos.naoLidas} />
-        </div>
+        </header>
+        <div className="aviso-info portal-aviso">Preços da sua tabela e estoque disponível por centro de distribuição. O frete é consultado pelo WhatsApp após o pedido.</div>
 
         {!aprovado && (
           <div role="alert" className="alerta-box">
@@ -62,12 +70,15 @@ export default async function Portal() {
           <div className="kpi"><div className="muted" style={{ fontSize: 13 }}>Produtos em oferta</div><div className="valor" style={{ color: emOferta ? "#2f6b00" : undefined }}>{emOferta}</div></div>
         </div>
 
-        <div id="catalogo"><Carrinho produtos={produtos} podeComprar={aprovado} /></div>
+        <div id="ofertas"><OfertasDoDia produtos={produtos} /></div>
+        <div id="catalogo"><Carrinho produtos={produtos} podeComprar={aprovado} produtoInicial={adicionar} /></div>
 
-        <section id="pedidos" className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <h2 style={{ margin: 0, fontSize: 22 }}>Pedidos recentes</h2>
-          <PedidosCliente pedidos={pedidos} />
+        <section className="card" style={{ margin: "18px 0", display: "flex", flexDirection: "column", gap: 8 }}>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Comunicações promocionais</h2>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>Escolha se sua empresa quer receber campanhas e ofertas por e-mail.</p>
+          <PreferenciaEmail aceita={empresa?.aceitaEmailPromocional ?? false} />
         </section>
+
       </main>
     </div>
   );

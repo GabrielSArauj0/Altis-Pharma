@@ -9,7 +9,7 @@ export async function POST(req: Request) {
     const chave = req.headers.get("idempotency-key") ?? "";
     if (!chave || chave.length > 100) return Response.json({ erro: "Cabeçalho Idempotency-Key obrigatório" }, { status: 400 });
     const b = await lerJson(req);
-    const r = await criarPedidoDoCarrinho(ctx, { itens: b.itens, cep: b.cep, servico: b.servico }, chave);
+    const r = await criarPedidoDoCarrinho(ctx, { itens: b.itens, cep: b.cep, endereco: b.endereco }, chave);
     return Response.json(r, { status: 201 });
   } catch (e) {
     return responderErro(e);

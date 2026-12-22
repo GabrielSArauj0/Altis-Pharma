@@ -20,7 +20,7 @@ export async function listarPedidosEmAberto(ctx: ContextoRequisicao): Promise<Pe
   return comContexto(ctx, async (db) => {
     const { rows } = await db.query<{ id: string; numero: string; empresa: string; status: string; total: string; criado_em: Date; expira: Date | null }>(
       `SELECT p.id, p.numero, e.razao_social AS empresa, p.status::text,
-              p.subtotal_centavos + p.frete_centavos - p.desconto_centavos AS total, p.criado_em,
+              p.subtotal_centavos - p.desconto_centavos AS total, p.criado_em,
               (SELECT min(r.expira_em) FROM reserva r JOIN pedido_item pi ON pi.id = r.pedido_item_id
                 WHERE pi.pedido_id = p.id AND r.status = 'ativa') AS expira
          FROM pedido p JOIN empresa e ON e.id = p.empresa_id

@@ -1,7 +1,6 @@
 /**
- * Dados de DEMONSTRAÇÃO (fictícios) para as telas funcionarem.
- * Uso: DATABASE_ADMIN_URL=postgres://... npm run db:seed
- * Roda num banco recém-migrado. Não use em produção.
+ * Fixtures usados exclusivamente pelos testes automatizados.
+ * Requer banco com nome terminado em _teste; nunca usar num banco de trabalho.
  */
 import { Client } from "pg";
 
@@ -17,6 +16,8 @@ export function cnpjCom(base12: string): string {
 }
 
 export async function seed(connectionString: string) {
+  const database = new URL(connectionString).pathname.slice(1);
+  if (!database.endsWith("_teste")) throw new Error("As fixtures só podem ser criadas em um banco cujo nome termina em _teste");
   const db = new Client({ connectionString });
   await db.connect();
   const one = async (sql: string, p: unknown[] = []) => (await db.query(sql, p)).rows[0];
@@ -51,7 +52,8 @@ export async function seed(connectionString: string) {
 
     const cats: Record<string, string> = {};
     for (const n of ["Isentos de prescrição", "Dermocosméticos", "Material hospitalar", "Suplementos"]) {
-      cats[n] = (await one(`INSERT INTO categoria (nome) VALUES ($1) RETURNING id`, [n])).id;
+      const inserida = await one(`INSERT INTO categoria (nome) VALUES ($1) ON CONFLICT (nome) DO NOTHING RETURNING id`, [n]);
+      cats[n] = inserida?.id ?? (await one(`SELECT id FROM categoria WHERE nome = $1`, [n])).id;
     }
 
     const tabela = (await one(`INSERT INTO tabela_preco (nome, grupo_preco_id, vigencia_inicio) VALUES ('Varejo CE 2027',$1, current_date - 1) RETURNING id`, [grupo])).id;

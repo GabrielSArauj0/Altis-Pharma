@@ -2,7 +2,6 @@ import type { PoolClient } from "pg";
 import { comContexto, type ContextoRequisicao } from "../db/pool";
 import { exigirPodeComprar } from "../auth/permissoes";
 import { precosVigentes, DIAS_MINIMOS_VALIDADE } from "../catalogo/catalogo";
-import { cotarFrete, type OpcaoFrete } from "../logistica/frete";
 import { linkDoPedidoNaTransacao } from "./whatsapp";
 import { EntradaInvalidaError, soDigitos } from "../util";
 import {
@@ -45,6 +44,31 @@ export function validarCep(cep: unknown): string {
   return c;
 }
 
+export interface EnderecoEntregaPedido {
+  cep: string;
+  logradouro: string;
+  numero: string;
+  complemento?: string;
+  cidade: string;
+  uf: string;
+}
+
+function validarEnderecoEntrega(valor: unknown): EnderecoEntregaPedido {
+  if (!valor || typeof valor !== "object") throw new EntradaInvalidaError("Informe o endereço completo de entrega");
+  const e = valor as Record<string, unknown>;
+  const logradouro = String(e.logradouro ?? "").trim();
+  const numero = String(e.numero ?? "").trim();
+  const complemento = String(e.complemento ?? "").trim();
+  const cidade = String(e.cidade ?? "").trim();
+  const uf = String(e.uf ?? "").trim().toUpperCase();
+  if (!logradouro || logradouro.length > 200) throw new EntradaInvalidaError("Informe o logradouro");
+  if (!numero || numero.length > 30) throw new EntradaInvalidaError("Informe o número");
+  if (complemento.length > 100) throw new EntradaInvalidaError("Complemento muito longo");
+  if (!cidade || cidade.length > 100) throw new EntradaInvalidaError("Informe a cidade");
+  if (!/^[A-Z]{2}$/.test(uf)) throw new EntradaInvalidaError("Informe a UF com duas letras");
+  return { cep: validarCep(e.cep), logradouro, numero, complemento, cidade, uf };
+}
+
 /**
  * Regra de alocação do MVP (seção 4 da especificação): o pedido sai de um único CD,
  * o primeiro (por código) que tem saldo vendável para TODOS os itens.
@@ -82,48 +106,27 @@ export async function escolherCd(db: PoolClient, itens: ItemCarrinho[]): Promise
   );
 }
 
-async function pesoTotal(db: PoolClient, itens: ItemCarrinho[]): Promise<number> {
-  const { rows } = await db.query<{ id: string; peso_g: number }>(`SELECT id, peso_g FROM produto WHERE id = ANY($1)`, [itens.map((i) => i.produtoId)]);
-  const peso = new Map(rows.map((r) => [r.id, r.peso_g ?? 0]));
-  return itens.reduce((acc, i) => acc + (peso.get(i.produtoId) ?? 0) * i.quantidade, 0);
-}
-
-export interface Cotacao {
-  cd: { codigo: string; nome: string };
-  opcoes: OpcaoFrete[];
-}
-
-export async function cotarCarrinho(ctx: ContextoRequisicao, itensBrutos: unknown, cepBruto: unknown): Promise<Cotacao> {
-  exigirPodeComprar(ctx);
-  const itens = validarItens(itensBrutos);
-  const cep = validarCep(cepBruto);
-  return comContexto(ctx, async (db) => {
-    const cd = await escolherCd(db, itens);
-    return { cd: { codigo: cd.codigo, nome: cd.nome }, opcoes: cotarFrete(cd.cep, cep, await pesoTotal(db, itens)) };
-  });
-}
-
 export interface ResultadoCarrinho extends ResultadoConfirmacao {
   totalCentavos: number;
   cd: string;
-  /** Link wa.me com a mensagem do pedido para o WhatsApp da Altis (null se o número não estiver configurado). */
+  /** Link para consultar o frete pelo WhatsApp (null se o número não estiver configurado). */
   whatsappUrl: string | null;
 }
 
 /**
  * Transforma o carrinho em pedido confirmado numa única transação:
- * preço da tabela da empresa (nunca o enviado pelo navegador), escolha do CD,
- * frete recalculado no servidor, reserva de estoque. Se algo falhar, nada fica gravado.
+ * preço da tabela da empresa (nunca o enviado pelo navegador), escolha do CD e
+ * reserva de estoque. O frete é combinado manualmente pelo WhatsApp.
  */
 export async function criarPedidoDoCarrinho(
   ctx: ContextoRequisicao,
-  entrada: { itens: unknown; cep: unknown; servico: unknown },
+  entrada: { itens: unknown; cep?: unknown; endereco?: unknown },
   chave: string,
 ): Promise<ResultadoCarrinho> {
   exigirPodeComprar(ctx);
   const itens = validarItens(entrada.itens);
-  const cep = validarCep(entrada.cep);
-  const servico = String(entrada.servico ?? "");
+  const endereco = entrada.endereco === undefined ? null : validarEnderecoEntrega(entrada.endereco);
+  const cep = endereco?.cep ?? (entrada.cep ? validarCep(entrada.cep) : null);
 
   return comContexto(ctx, async (db) => {
     const repetida = await buscarRespostaIdempotente<ResultadoCarrinho>(db, ctx.empresaId, "pedido.criar", chave);
@@ -134,14 +137,16 @@ export async function criarPedidoDoCarrinho(
       if (!precos.has(i.produtoId)) throw new EntradaInvalidaError("Produto indisponível para sua empresa");
     }
     const cd = await escolherCd(db, itens);
-    const opcao = cotarFrete(cd.cep, cep, await pesoTotal(db, itens)).find((o) => o.servico === servico);
-    if (!opcao) throw new EntradaInvalidaError("Serviço de frete inválido");
-
     const subtotal = itens.reduce((acc, i) => acc + precos.get(i.produtoId)! * i.quantidade, 0);
+    const enderecoId = endereco ? (await db.query<{ id: string }>(
+      `INSERT INTO endereco (empresa_id, tipo, cep, logradouro, numero, complemento, cidade, uf)
+       VALUES ($1, 'entrega', $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [ctx.empresaId, endereco.cep, endereco.logradouro, endereco.numero, endereco.complemento || null, endereco.cidade, endereco.uf],
+    )).rows[0]!.id : null;
     const { rows } = await db.query<{ id: string }>(
-      `INSERT INTO pedido (empresa_id, usuario_id, cd_id, subtotal_centavos, frete_centavos, cep_entrega, servico_frete, prazo_frete_dias)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [ctx.empresaId, ctx.usuarioId, cd.id, subtotal, opcao.precoCentavos, cep, opcao.nome, opcao.prazoDias],
+      `INSERT INTO pedido (empresa_id, usuario_id, cd_id, endereco_entrega_id, subtotal_centavos, frete_centavos, cep_entrega)
+       VALUES ($1,$2,$3,$4,$5,0,$6) RETURNING id`,
+      [ctx.empresaId, ctx.usuarioId, cd.id, enderecoId, subtotal, cep],
     );
     const pedidoId = rows[0]!.id;
     for (const i of itens) {
@@ -153,7 +158,7 @@ export async function criarPedidoDoCarrinho(
     const confirmado = await confirmarNaTransacao(db, ctx, pedidoId);
     const resposta: ResultadoCarrinho = {
       ...confirmado,
-      totalCentavos: subtotal + opcao.precoCentavos,
+      totalCentavos: subtotal,
       cd: cd.nome,
       whatsappUrl: await linkDoPedidoNaTransacao(db, pedidoId, ctx.empresaId),
     };
@@ -172,7 +177,7 @@ export interface PedidoResumo {
   cd: string | null;
 }
 
-export async function listarPedidosDoCliente(ctx: ContextoRequisicao, limite = 10): Promise<PedidoResumo[]> {
+export async function listarPedidosDoCliente(ctx: ContextoRequisicao): Promise<PedidoResumo[]> {
   if (ctx.tipo !== "cliente") return [];
   return comContexto(ctx, async (db) => {
     const { rows } = await db.query<{ id: string; numero: string; criado_em: Date; status: string; total: string; itens: string; cd: string | null }>(
@@ -182,8 +187,8 @@ export async function listarPedidosDoCliente(ctx: ContextoRequisicao, limite = 1
               cd.nome AS cd
          FROM pedido p LEFT JOIN centro_distribuicao cd ON cd.id = p.cd_id
         WHERE p.empresa_id = $1 AND p.status <> 'rascunho'
-        ORDER BY p.criado_em DESC LIMIT $2`,
-      [ctx.empresaId, limite],
+        ORDER BY p.criado_em DESC`,
+      [ctx.empresaId],
     );
     return rows.map((r) => ({
       id: r.id, numero: Number(r.numero), criadoEm: r.criado_em.toISOString(), status: r.status,
@@ -192,14 +197,15 @@ export async function listarPedidosDoCliente(ctx: ContextoRequisicao, limite = 1
   });
 }
 
-export async function dadosDoCliente(ctx: ContextoRequisicao): Promise<{ razaoSocial: string; status: string; grupo: string | null } | null> {
+export async function dadosDoCliente(ctx: ContextoRequisicao): Promise<{ razaoSocial: string; status: string; grupo: string | null; aceitaEmailPromocional: boolean } | null> {
   if (ctx.tipo !== "cliente") return null;
   return comContexto(ctx, async (db) => {
-    const { rows } = await db.query<{ razao_social: string; status: string; grupo: string | null }>(
-      `SELECT e.razao_social, e.status::text, g.nome AS grupo FROM empresa e LEFT JOIN grupo_preco g ON g.id = e.grupo_preco_id WHERE e.id = $1`,
+    const { rows } = await db.query<{ razao_social: string; status: string; grupo: string | null; aceita_email_promocional: boolean }>(
+      `SELECT e.razao_social, e.status::text, g.nome AS grupo, e.aceita_email_promocional
+         FROM empresa e LEFT JOIN grupo_preco g ON g.id = e.grupo_preco_id WHERE e.id = $1`,
       [ctx.empresaId],
     );
     const r = rows[0];
-    return r ? { razaoSocial: r.razao_social, status: r.status, grupo: r.grupo } : null;
+    return r ? { razaoSocial: r.razao_social, status: r.status, grupo: r.grupo, aceitaEmailPromocional: r.aceita_email_promocional } : null;
   });
 }

@@ -130,7 +130,7 @@ describe("idempotência e cancelamento", () => {
     expect((await saldo(s)).reservado).toBe(3);
   });
 
-  it("cancelar libera a reserva, e cancelar de novo é recusado", async () => {
+  it("cancelar libera a reserva, e repetir o cancelamento é seguro", async () => {
     const c = await criarCenario(admin);
     const s = await criarLote(admin, c, 365, 10);
     const p = await criarPedidoRascunho(admin, c, "A", 4);
@@ -138,7 +138,7 @@ describe("idempotência e cancelamento", () => {
     expect((await saldo(s)).reservado).toBe(4);
     await cancelarPedido(ctxCliente(c, "A"), p, "Cliente desistiu");
     expect((await saldo(s)).reservado).toBe(0);
-    await expect(cancelarPedido(ctxCliente(c, "A"), p, "de novo")).rejects.toThrow(/cancelado/);
+    await expect(cancelarPedido(ctxCliente(c, "A"), p, "de novo")).resolves.toBeUndefined();
   });
 
   it("pedido acima do limite vai para aprovação interna", async () => {
@@ -163,10 +163,9 @@ describe("integridade no banco", () => {
     await expect(admin.query(`UPDATE saldo SET reservado = 6 WHERE id = $1`, [s])).rejects.toThrow(/saldo_consistente/);
   });
 
-  it("produto não pode ser liberado para venda sem peso e dimensões", async () => {
+  it("produto pode ser liberado sem dimensões logísticas", async () => {
     const cat = (await admin.query(`INSERT INTO categoria (nome) VALUES ('Sem dim') RETURNING id`)).rows[0].id;
-    await expect(
-      admin.query(`INSERT INTO produto (sku, descricao, categoria_id, liberado_venda) VALUES ('X1','x',$1,true)`, [cat]),
-    ).rejects.toThrow(/liberado_exige_dimensoes/);
+    const r = await admin.query(`INSERT INTO produto (sku, descricao, categoria_id, liberado_venda) VALUES ('X1','x',$1,true) RETURNING liberado_venda`, [cat]);
+    expect(r.rows[0].liberado_venda).toBe(true);
   });
 });

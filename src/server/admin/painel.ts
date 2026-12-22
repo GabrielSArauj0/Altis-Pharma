@@ -7,6 +7,37 @@ function exigirInterno(ctx: ContextoRequisicao) {
   if (ctx.tipo !== "interno") throw new AcessoNegadoError();
 }
 
+export async function criarCentroDistribuicao(
+  ctx: ContextoRequisicao,
+  entrada: { codigo: string; nome: string; cep: string; endereco: string },
+): Promise<void> {
+  exigirPermissaoInterna(ctx, "estoque.ajustar");
+  const codigo = (entrada.codigo ?? "").trim().toUpperCase();
+  const nome = (entrada.nome ?? "").trim();
+  const cep = (entrada.cep ?? "").replace(/\D/g, "");
+  const endereco = (entrada.endereco ?? "").trim();
+  if (!/^[A-Z0-9-]{2,12}$/.test(codigo)) throw new EntradaInvalidaError("Use um código de 2 a 12 letras, números ou hífen");
+  if (nome.length < 3 || nome.length > 120) throw new EntradaInvalidaError("Informe o nome do CD");
+  if (!/^\d{8}$/.test(cep)) throw new EntradaInvalidaError("Informe um CEP válido");
+  if (endereco.length < 5 || endereco.length > 300) throw new EntradaInvalidaError("Informe o endereço do CD");
+  try {
+    await comContexto(ctx, async (db) => {
+      await db.query(
+        `INSERT INTO centro_distribuicao (codigo, nome, cep, endereco) VALUES ($1,$2,$3,$4)`,
+        [codigo, nome, cep, endereco],
+      );
+      await db.query(
+        `INSERT INTO log_auditoria (ator_id, acao, entidade, entidade_id, depois)
+         VALUES ($1, 'estoque.cd_criar', 'centro_distribuicao', $2, $3)`,
+        [ctx.usuarioId, codigo, JSON.stringify({ nome, cep, endereco })],
+      );
+    });
+  } catch (e) {
+    if ((e as { code?: string }).code === "23505") throw new EntradaInvalidaError("Já existe um CD com esse código");
+    throw e;
+  }
+}
+
 export interface ResumoPainel {
   pedidosHoje: number;
   aguardandoAprovacao: number;
@@ -60,6 +91,49 @@ export async function listarCds(ctx: ContextoRequisicao): Promise<{ codigo: stri
   );
 }
 
+/** Recebe unidades em um CD e lote; pedidos confirmados reservam o saldo automaticamente. */
+export async function registrarEntradaEstoque(
+  ctx: ContextoRequisicao,
+  entrada: { produtoId: string; cdCodigo: string; lote: string; validade: string; quantidade: number },
+): Promise<void> {
+  exigirPermissaoInterna(ctx, "estoque.ajustar");
+  const lote = entrada.lote?.trim();
+  if (!entrada.produtoId || !entrada.cdCodigo || !lote || lote.length > 100) throw new EntradaInvalidaError("Informe produto, CD e número do lote");
+  if (!Number.isInteger(entrada.quantidade) || entrada.quantidade < 1 || entrada.quantidade > 1_000_000) throw new EntradaInvalidaError("Quantidade inválida");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entrada.validade) || !Number.isFinite(Date.parse(`${entrada.validade}T00:00:00Z`))) throw new EntradaInvalidaError("Validade inválida");
+
+  await comContexto(ctx, async (db) => {
+    const produto = await db.query<{ descricao: string }>(`SELECT descricao FROM produto WHERE id = $1 AND ativo`, [entrada.produtoId]);
+    const cd = await db.query<{ id: string }>(`SELECT id FROM centro_distribuicao WHERE codigo = $1 AND ativo`, [entrada.cdCodigo]);
+    if (!produto.rows[0] || !cd.rows[0]) throw new EntradaInvalidaError("Produto ou CD não encontrado");
+    const loteRow = await db.query<{ id: string; validade: string }>(
+      `INSERT INTO lote (produto_id, numero, validade) VALUES ($1,$2,$3)
+       ON CONFLICT (produto_id, numero) DO UPDATE SET numero = EXCLUDED.numero
+       RETURNING id, validade::text`, [entrada.produtoId, lote, entrada.validade],
+    );
+    const loteAtual = loteRow.rows[0];
+    if (!loteAtual) throw new Error("Não foi possível registrar o lote");
+    if (String(loteAtual.validade).slice(0, 10) !== entrada.validade) throw new EntradaInvalidaError("Esse lote já existe com outra validade");
+    const saldo = await db.query<{ id: string }>(
+      `INSERT INTO saldo (cd_id, lote_id, fisico) VALUES ($1,$2,$3)
+       ON CONFLICT (cd_id, lote_id) DO UPDATE SET fisico = saldo.fisico + EXCLUDED.fisico, atualizado_em = now()
+       RETURNING id`, [cd.rows[0]!.id, loteAtual.id, entrada.quantidade],
+    );
+    const saldoAtual = saldo.rows[0];
+    if (!saldoAtual) throw new Error("Não foi possível atualizar o saldo");
+    await db.query(
+      `INSERT INTO movimentacao (saldo_id, tipo, quantidade, motivo, referencia, usuario_id)
+       VALUES ($1, 'entrada', $2, 'Entrada de estoque pelo painel', $3, $4)`,
+      [saldoAtual.id, entrada.quantidade, `lote:${lote}`, ctx.usuarioId],
+    );
+    await db.query(
+      `INSERT INTO log_auditoria (ator_id, acao, entidade, entidade_id, depois)
+       VALUES ($1, 'estoque.entrada', 'saldo', $2, $3)`,
+      [ctx.usuarioId, saldoAtual.id, JSON.stringify({ produto_id: entrada.produtoId, cd: entrada.cdCodigo, lote, validade: entrada.validade, quantidade: entrada.quantidade })],
+    );
+  });
+}
+
 export async function listarEstoque(ctx: ContextoRequisicao, cdCodigo?: string): Promise<LinhaEstoque[]> {
   exigirInterno(ctx);
   return comContexto(ctx, async (db) => {
@@ -88,14 +162,7 @@ export async function alterarLiberacaoVenda(ctx: ContextoRequisicao, produtoId: 
   await comContexto(ctx, async (db) => {
     const antes = await db.query<{ liberado_venda: boolean }>(`SELECT liberado_venda FROM produto WHERE id = $1 FOR UPDATE`, [produtoId]);
     if (!antes.rows[0]) throw new EntradaInvalidaError("Produto não encontrado");
-    try {
-      await db.query(`UPDATE produto SET liberado_venda = $2 WHERE id = $1`, [produtoId, liberado]);
-    } catch (e) {
-      if (String((e as Error).message).includes("liberado_exige_dimensoes")) {
-        throw new EntradaInvalidaError("Cadastre peso e dimensões antes de liberar o produto");
-      }
-      throw e;
-    }
+    await db.query(`UPDATE produto SET liberado_venda = $2 WHERE id = $1`, [produtoId, liberado]);
     await db.query(
       `INSERT INTO log_auditoria (ator_id, acao, entidade, entidade_id, antes, depois)
        VALUES ($1, 'produto.liberacao_venda', 'produto', $2, $3, $4)`,
@@ -106,27 +173,44 @@ export async function alterarLiberacaoVenda(ctx: ContextoRequisicao, produtoId: 
 
 export interface CadastroPendente {
   id: string;
-  cnpj: string;
+  cnpj: string | null;
+  cpf: string | null;
+  nomeContato: string | null;
+  telefone: string | null;
+  instagram: string | null;
+  estadoAtuacao: string | null;
   razaoSocial: string;
   email: string | null;
   status: string;
-  documentos: number;
+  documentos: { id: string; tipo: string; nome: string | null; mimeType: string | null; enviadoEm: string; disponivel: boolean }[];
   recebidoEm: string;
 }
 
 export async function listarCadastrosPendentes(ctx: ContextoRequisicao): Promise<CadastroPendente[]> {
   exigirInterno(ctx);
   return comContexto(ctx, async (db) => {
-    const { rows } = await db.query<{ id: string; cnpj: string; razao_social: string; email_contato: string | null; status: string; docs: string; criado_em: Date }>(
-      `SELECT e.id, e.cnpj, e.razao_social, e.email_contato, e.status::text,
-              (SELECT count(*) FROM documento d WHERE d.empresa_id = e.id) AS docs, e.criado_em
+    const { rows } = await db.query<{ id: string; cnpj: string | null; cpf: string | null; nome_contato: string | null; razao_social: string; email_contato: string | null; telefone: string | null; instagram: string | null; estado_atuacao: string | null; status: string; criado_em: Date }>(
+      `SELECT e.id, e.cnpj, e.cpf, e.nome_contato, e.razao_social, e.email_contato, e.telefone, e.instagram, e.estado_atuacao, e.status::text,
+              e.criado_em
          FROM empresa e
         WHERE e.tipo = 'cliente' AND e.status IN ('recebido','em_analise','pendente_documentos')
         ORDER BY e.criado_em`,
     );
+    const documentos = rows.length ? await db.query<{ id: string; empresa_id: string; tipo: string; arquivo_nome: string | null; mime_type: string | null; enviado_em: Date; disponivel: boolean }>(
+      `SELECT id, empresa_id, tipo, arquivo_nome, mime_type, enviado_em, conteudo IS NOT NULL AS disponivel
+         FROM documento WHERE empresa_id = ANY($1::uuid[]) ORDER BY enviado_em`,
+      [rows.map((r) => r.id)],
+    ) : { rows: [] };
+    const documentosPorEmpresa = new Map<string, CadastroPendente["documentos"]>();
+    for (const d of documentos.rows) {
+      const lista = documentosPorEmpresa.get(d.empresa_id) ?? [];
+      lista.push({ id: d.id, tipo: d.tipo, nome: d.arquivo_nome, mimeType: d.mime_type, enviadoEm: d.enviado_em.toISOString(), disponivel: d.disponivel && !!d.mime_type && !!d.arquivo_nome });
+      documentosPorEmpresa.set(d.empresa_id, lista);
+    }
     return rows.map((r) => ({
-      id: r.id, cnpj: r.cnpj, razaoSocial: r.razao_social, email: r.email_contato, status: r.status,
-      documentos: Number(r.docs), recebidoEm: r.criado_em.toISOString(),
+      id: r.id, cnpj: r.cnpj, cpf: r.cpf, nomeContato: r.nome_contato, razaoSocial: r.razao_social, email: r.email_contato,
+      telefone: r.telefone, instagram: r.instagram, estadoAtuacao: r.estado_atuacao, status: r.status,
+      documentos: documentosPorEmpresa.get(r.id) ?? [], recebidoEm: r.criado_em.toISOString(),
     }));
   });
 }

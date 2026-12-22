@@ -49,13 +49,21 @@ const PERMISSOES_POR_PERFIL: Record<string, PermissaoInterna[]> = {
  */
 export async function contextoDoUsuario(usuarioId: string): Promise<ContextoRequisicao | null> {
   return comSistema(async (db) => {
+    const emailAdmin = process.env.ALTIS_ADMIN_EMAIL?.trim().toLowerCase();
+    if (emailAdmin) {
+      const admin = (await db.query<{ id: string }>(
+        `SELECT id FROM usuario WHERE id = $1 AND email = $2 AND ativo`, [usuarioId, emailAdmin],
+      )).rows[0];
+      if (admin) return { tipo: "interno", usuarioId: admin.id, permissoes: new Set(PERMISSOES_POR_PERFIL.superadmin) };
+    }
     const { rows } = await db.query<{ empresa_id: string; perfil: string; tipo: string }>(
       `SELECT v.empresa_id, v.perfil::text, e.tipo
          FROM usuario u
          JOIN vinculo_usuario_empresa v ON v.usuario_id = u.id AND v.ativo
          JOIN empresa e ON e.id = v.empresa_id
         WHERE u.id = $1 AND u.ativo
-        ORDER BY e.tipo DESC
+          AND (e.tipo = 'altis' OR e.status = 'aprovado')
+        ORDER BY CASE WHEN e.tipo = 'altis' THEN 0 ELSE 1 END
         LIMIT 1`,
       [usuarioId],
     );
@@ -78,9 +86,8 @@ export async function obterContextoOpcional(): Promise<ContextoRequisicao | null
 /**
  * Contexto da requisição a partir do cookie de sessão.
  *
- * PONTO DE INTEGRAÇÃO: hoje o cookie é criado pelo login de teste
- * (/api/dev/entrar). O fornecedor troca isso pelo login real (senha Argon2id + MFA);
- * esta função e tudo que depende dela continuam iguais.
+ * O cookie é criado pela autenticação Google/Firebase; esta função valida o
+ * vínculo persistido e as permissões atuais em cada requisição.
  */
 export async function obterContexto(_req?: Request): Promise<ContextoRequisicao> {
   const ctx = await obterContextoOpcional();

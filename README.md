@@ -10,25 +10,22 @@ veja "O que ainda falta".
 | Endereço | Quem usa | O que funciona |
 | --- | --- | --- |
 | `/` | Público | Catálogo sem preço, filtro por categoria, solicitação de cadastro com validação de CNPJ |
-| `/entrar` | Todos | Login de teste com dois usuários de demonstração (cliente e equipe Altis) |
-| `/portal` | Cliente | Catálogo com preço da tabela (ou de oferta) e estoque real, carrinho, frete pelo CEP, pedido com reserva de estoque, **botão que envia o pedido ao WhatsApp da Altis**, **sino de avisos** (ofertas e mudanças de pedido), lista de pedidos e cancelamento |
-| `/admin` | Equipe Altis | Indicadores, **pedidos aguardando Pix com o botão "Pix recebido"**, aprovação de pedidos grandes, **publicação de ofertas que avisam só clientes aprovados**, estoque por CD e lote, liberação/bloqueio de SKU, aprovação de cadastros |
+| `/entrar` | Todos | Login com Google/Firebase |
+| `/portal` | Cliente | Catálogo com preço da tabela (ou de oferta) e estoque real, carrinho, pedido com reserva de estoque, **consulta de frete pelo WhatsApp**, **sino de avisos** (ofertas e mudanças de pedido), lista de pedidos e cancelamento |
+| `/admin` | Equipe Altis | Indicadores, **pedidos aguardando Pix com o botão "Pix recebido"**, aprovação de pedidos grandes, **publicação de ofertas que avisam só clientes aprovados**, cadastro/edição de produtos e aprovação de cadastros |
 
-## Pagamento pelo WhatsApp e ofertas
+## Consulta de frete, pedidos pelo WhatsApp e ofertas
 
 1. O cliente fecha o carrinho: o pedido é gravado e o estoque reservado na hora.
-2. Aparece o botão **Enviar no WhatsApp**, que abre o WhatsApp do cliente com a mensagem pronta
-   (cliente, CNPJ, itens, frete, total, CEP) para o número em `ALTIS_WHATSAPP`.
-3. A Altis responde com a chave Pix. Quando o dinheiro cai, alguém marca **Pix recebido** no painel;
+2. O frete não é calculado na plataforma. Depois de registrar o pedido, o cliente pode abrir a consulta pelo WhatsApp no resumo da confirmação ou na lista de pedidos. A mensagem inclui número do pedido, produto, SKU, quantidade e CEP quando informado.
+3. O cliente e a Altis combinam o frete e o prazo no WhatsApp. A Altis responde com a chave Pix. Quando o dinheiro cai, alguém marca **Pix recebido** no painel;
    o pedido vira "Confirmado" e o cliente é avisado no sino.
 4. Ofertas publicadas no painel aparecem no sino de **todos os clientes com cadastro aprovado** (e só deles).
    Com produto e preço, o preço de oferta já vale no carrinho até o fim da validade.
 
-O link do WhatsApp (wa.me) é gratuito e não exige conta na Meta. Para a Altis receber pedidos ou mandar
-ofertas pelo WhatsApp automaticamente, o próximo passo é a WhatsApp Business API (tem custo por conversa e,
-para ofertas, exige consentimento do cliente pela LGPD; a coluna `empresa.aceita_ofertas_externas` já existe).
+O link `wa.me` abre uma conversa preenchida e não envia mensagens automaticamente. O número é configurado em `ALTIS_WHATSAPP`; basta preencher a variável e reiniciar a aplicação. A montagem da mensagem e do link está centralizada em `src/server/pedidos/whatsapp.ts`, como ponto de troca futuro para um chatbot externo. O chatbot e qualquer automação ficam fora desta entrega.
 
-## Regras garantidas por testes (49 testes, PostgreSQL real)
+## Regras garantidas por testes (50 testes, PostgreSQL real)
 
 - 50 compras simultâneas disputando 10 unidades: exatamente 10 confirmam.
 - Pedido sai de um único CD que tenha todos os itens; se nenhum tiver, nada é gravado.
@@ -55,36 +52,45 @@ npm install
 cp .env.example .env              # ajuste as URLs e o SESSION_SECRET
 createdb altis
 npm run db:migrar                 # usa DATABASE_ADMIN_URL
-npm run db:seed                   # dados fictícios de demonstração
-npm test                          # recria o banco altis_teste e roda os 49 testes
+npm test                          # recria o banco altis_teste e roda os testes
 npm run build && npm start        # http://localhost:3000
 ```
 
-Entre em `/entrar` e escolha **Cliente — Ana** ou **Equipe Altis — Carla**.
+Configure o Firebase Authentication e entre por Google em `/entrar`. A conta de cliente precisa solicitar cadastro e ser aprovada pela equipe Altis antes de comprar.
 
-## O que ainda falta (para o fornecedor)
+## Ofertas e campanhas por e-mail
 
-- **Login real** (e-mail, senha Argon2id, verificação em duas etapas, recuperação de senha).
-  O login de teste (`/api/dev/entrar`) só existe com `ALLOW_DEV_LOGIN=true` e deve ser **removido** antes de produção.
-  `src/server/auth/sessao.ts` já lê o perfil do banco a cada requisição; só o jeito de criar o cookie muda.
-- **Frete real**: `src/server/logistica/frete.ts` é uma simulação com valores fictícios. Trocar pela API do agregador (ex.: Frenet).
-- **Nota fiscal** (integração com ERP), **upload de documentos** do cadastro, **e-mails**.
-- Opcional: Pix com QR Code e baixa automática; WhatsApp Business API para receber pedidos e enviar ofertas sem depender do toque do cliente.
-- Módulos marcados como "em breve" no menu: financeiro, documentos fiscais, usuários da empresa,
-  produtos e preços, pedidos (lado Altis), transferências entre CDs, auditoria.
-- Job que libera reservas não pagas em 3 dias (`liberarReservasDoPedido` já existe).
-- Limite de tentativas e captcha no cadastro público, CI/CD, monitoramento, backups.
+O painel interno permite criar campanhas com vários produtos e preços promocionais, programar a publicação, editar ou cancelar campanhas ainda agendadas e consultar os totais de envio. A publicação cria ofertas que entram automaticamente na seção **Ofertas do Dia** do portal. A lista de destinatários é formada no momento em que a campanha começa, usando empresas aprovadas com consentimento promocional ativo; a remoção do consentimento antes do envio cancela o destinatário.
+
+O envio usa a API real do Resend e exige configuração no ambiente de produção:
+
+1. Verifique no Resend o domínio/endereço remetente e configure `RESEND_API_KEY` e `RESEND_FROM_EMAIL`.
+2. Defina `APP_BASE_URL` para a URL pública HTTPS do portal.
+3. Defina um valor aleatório forte em `CRON_SECRET` e configure um scheduler externo para chamar `POST /api/cron/campanhas` com `Authorization: Bearer <CRON_SECRET>` a cada minuto. O processo envia até 50 destinatários por campanha a cada execução.
+4. Cadastre no Resend o webhook `https://<dominio>/api/webhooks/resend`, habilite eventos `email.delivered`, `email.bounced` e `email.complained`, e configure o segredo em `RESEND_WEBHOOK_SECRET`.
+5. Aplique as migrações com `npm run db:migrar` antes de iniciar a aplicação.
+
+O consentimento começa desmarcado no cadastro e pode ser alterado no portal. O link assinado no e-mail permite cancelar a inscrição sem login. Envios são registrados por destinatário e usam chave de idempotência estável por campanha/destinatário; falhas e eventos do Resend ficam no histórico. A plataforma não envia nada até as credenciais, remetente verificado, webhook e scheduler estarem configurados.
+
+O Resend aceita envio individual pela API e disponibiliza eventos via webhook. A fila desta aplicação faz o processamento em lotes e preserva a idempotência por destinatário; a chave do provedor é uma proteção adicional com janela temporal limitada. Verifique a política atual do provedor antes de alterar o intervalo de reprocessamento.
+
+## O que ainda falta (para produção)
+
+- Configuração externa Resend (chave, domínio remetente, webhook), scheduler e URL pública HTTPS.
+- Testes com credenciais reais de envio e validação do domínio de produção.
+- Nota fiscal (integração com ERP), upload de documentos do cadastro, Pix com baixa automática e WhatsApp Business API.
+- Job de liberação de reservas não pagas em 3 dias (`liberarReservasDoPedido` já existe), CI/CD, monitoramento e backups.
 
 ## Estrutura
 
 ```
 db/migrations/        esquema, RLS, regras append-only
-scripts/              migrar.ts, seed.ts (dados de demonstração)
+scripts/              migrar.ts; fixtures de teste ficam restritas ao banco *_teste
 src/server/           regras de negócio (independem das telas)
   auth/               sessão e permissões
   estoque/            reserva FEFO com trava de linha
   pedidos/            carrinho → pedido, confirmação, cancelamento, mensagem do WhatsApp
-  ofertas/            ofertas e sino de avisos
+  ofertas/            ofertas, campanhas e sino de avisos
   catalogo/  admin/  cadastro/  logistica/
 src/app/              telas (Next.js) e rotas da API
 src/components/       partes das telas

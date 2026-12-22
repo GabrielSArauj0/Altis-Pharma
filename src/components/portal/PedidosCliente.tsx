@@ -20,7 +20,7 @@ export function PedidosCliente({ pedidos }: { pedidos: Pedido[] }) {
   const [motivo, setMotivo] = useState("");
   const [erro, setErro] = useState<string | null>(null);
 
-  if (pedidos.length === 0) return <p className="muted" style={{ margin: 0 }}>Nenhum pedido ainda.</p>;
+  if (pedidos.length === 0) return <div className="empty-state"><span className="empty-state-icon">↗</span><span>Você ainda não fez pedidos. Os pedidos confirmados aparecerão aqui.</span></div>;
 
   return (
     <div className="tabela-box">
@@ -68,7 +68,7 @@ export function PedidosCliente({ pedidos }: { pedidos: Pedido[] }) {
                         }
                       }}
                     >
-                      WhatsApp
+                      Consultar frete no WhatsApp
                     </button>
                   )}
                   {PODE_CANCELAR_CLIENTE.has(p.status) &&

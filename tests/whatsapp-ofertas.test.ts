@@ -9,7 +9,7 @@ import type { ContextoRequisicao } from "@/server/db/pool";
 import { contextoDoUsuario } from "@/server/auth/sessao";
 import { criarPedidoDoCarrinho } from "@/server/pedidos/carrinho";
 import { listarCatalogoCliente } from "@/server/catalogo/catalogo";
-import { montarMensagemPedido, linkWhatsApp, linkDoPedido } from "@/server/pedidos/whatsapp";
+import { montarMensagemConsultaFrete, linkWhatsApp, linkDoPedido } from "@/server/pedidos/whatsapp";
 import { publicarOferta, encerrarOferta, listarNotificacoes, marcarNotificacoesLidas } from "@/server/ofertas/ofertas";
 import { confirmarPagamentoPix, aprovarPedido, listarPedidosEmAberto } from "@/server/admin/pedidos";
 import { AcessoNegadoError } from "@/server/auth/permissoes";
@@ -44,21 +44,21 @@ afterAll(async () => {
 });
 
 const comprar = (ctx: ContextoRequisicao, sku: string, n: number, chave: string) =>
-  criarPedidoDoCarrinho(ctx, { itens: [{ produtoId: prod[sku], quantidade: n }], cep: "60110-000", servico: "rodoviario" }, chave);
+  criarPedidoDoCarrinho(ctx, { itens: [{ produtoId: prod[sku], quantidade: n }], cep: "60110-000" }, chave);
 
 describe("pedido pelo WhatsApp", () => {
-  it("mensagem traz cliente, itens, frete e total", () => {
-    const m = montarMensagemPedido({
+  it("mensagem de consulta traz cliente, pedido, itens e SKU sem cotar frete", () => {
+    const m = montarMensagemConsultaFrete({
       numero: 42, razaoSocial: "Farmácia X", cnpj: "11222333000181", comprador: "ana@x.br",
-      itens: [{ descricao: "Analgésico", sku: "1", quantidade: 3, precoUnitarioCentavos: 890 }],
-      subtotalCentavos: 2670, freteCentavos: 2680, servicoFrete: "Rodoviário", prazoDias: 3, cep: "60110000", cd: "CD Fortaleza",
-      aguardandoAprovacao: false,
+      itens: [{ descricao: "Analgésico", sku: "100231", quantidade: 3 }], cep: "60110000",
     });
     expect(m).toContain("#42");
     expect(m).toContain("11.222.333/0001-81");
     expect(m).toContain("3 × Analgésico");
-    expect(m).toMatch(/Total: R\$\s53,50/);
-    expect(m).toContain("chave Pix");
+    expect(m).toContain("SKU 100231");
+    expect(m).toContain("CEP para consulta: 60110-000");
+    expect(m).toContain("consultar o frete");
+    expect(m).not.toContain("R$");
   });
 
   it("link wa.me codifica o texto", () => {

@@ -1,25 +1,16 @@
 import Link from "next/link";
-import { BotoesEntrar } from "@/components/BotoesEntrar";
+import { LoginGoogle } from "@/components/LoginGoogle";
 
 export const dynamic = "force-dynamic";
 
 export default function Entrar() {
-  const devLigado = process.env.ALLOW_DEV_LOGIN === "true";
   return (
-    <main style={{ minHeight: "100vh", background: "var(--navy)", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
-      <div className="card" style={{ maxWidth: 460, width: "100%", display: "flex", flexDirection: "column", gap: 20 }}>
-        <Link href="/" className="logo" style={{ color: "var(--navy)" }}>ALTIS <span style={{ color: "var(--azul)" }}>PHARMA</span></Link>
-        <h1 style={{ margin: 0, fontSize: 26 }}>Entrar</h1>
-        {devLigado ? (
-          <>
-            <div className="aviso-demo" style={{ textAlign: "left", borderRadius: 10 }}>
-              Login de teste: escolha um usuário de demonstração. Será substituído por e-mail, senha e verificação em duas etapas.
-            </div>
-            <BotoesEntrar />
-          </>
-        ) : (
-          <p className="muted">O login com e-mail e senha ainda está em desenvolvimento.</p>
-        )}
+    <main className="auth-page">
+      <div className="auth-card">
+        <Link href="/" className="auth-logo">ALTIS<span>PHARMA</span></Link>
+        <div><span className="page-eyebrow">PORTAL EMPRESARIAL</span><h1 style={{ marginTop: 5 }}>Entrar</h1><p className="muted" style={{ margin: "8px 0 0", fontSize: 14, lineHeight: 1.5 }}>Acesse sua conta Altis com o Google para acompanhar catálogo e pedidos.</p></div>
+        <LoginGoogle />
+        <Link href="/#cadastro" style={{ fontSize: 13, textDecoration: "none" }}>Ainda não tem acesso? Solicite seu cadastro →</Link>
       </div>
     </main>
   );

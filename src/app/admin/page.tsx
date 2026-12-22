@@ -1,11 +1,9 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { obterContextoOpcional } from "@/server/auth/sessao";
-import { resumoPainel, listarEstoque, listarCds, listarCadastrosPendentes } from "@/server/admin/painel";
+import { resumoPainel, listarCadastrosPendentes, listarCds } from "@/server/admin/painel";
 import { MenuLateral } from "@/components/MenuLateral";
-import { BotaoLiberacao } from "@/components/admin/BotaoLiberacao";
 import { DecisaoCadastro } from "@/components/admin/DecisaoCadastro";
-import { STATUS_CADASTRO, STATUS_PEDIDO, formatarCnpj, dataCurta, reais } from "@/lib/rotulos";
+import { STATUS_CADASTRO, STATUS_PEDIDO, formatarCnpj, formatarCpf, dataCurta, reais } from "@/lib/rotulos";
 import { listarProdutosLiberados } from "@/server/admin/painel";
 import { listarPedidosEmAberto } from "@/server/admin/pedidos";
 import { listarOfertasAtivasAdmin } from "@/server/ofertas/ofertas";
@@ -13,18 +11,25 @@ import { numeroWhatsAppAltis } from "@/server/pedidos/whatsapp";
 import { AcoesPedido } from "@/components/admin/AcoesPedido";
 import { NovaOferta } from "@/components/admin/NovaOferta";
 import { EncerrarOferta } from "@/components/admin/EncerrarOferta";
+import { NovoProduto } from "@/components/admin/NovoProduto";
+import { listarCategoriasProduto, listarProdutosEditaveis } from "@/server/admin/produtos";
+import { EditarProdutos } from "@/components/admin/EditarProdutos";
+import { EntradaEstoque } from "@/components/admin/EntradaEstoque";
+import { NovoCentro } from "@/components/admin/NovoCentro";
+import { CampanhasEmail } from "@/components/admin/CampanhasEmail";
+import { contarClientesElegiveis, listarCampanhasAdmin } from "@/server/ofertas/campanhas";
 
 export const dynamic = "force-dynamic";
 
-export default async function Admin({ searchParams }: { searchParams: Promise<{ cd?: string }> }) {
+export default async function Admin() {
   const ctx = await obterContextoOpcional();
   if (!ctx) redirect("/entrar");
   if (ctx.tipo !== "interno") redirect("/portal");
 
-  const { cd } = await searchParams;
-  const [resumo, cds, estoque, cadastros, emAberto, ofertas, produtosLiberados] = await Promise.all([
-    resumoPainel(ctx), listarCds(ctx), listarEstoque(ctx, cd), listarCadastrosPendentes(ctx),
-    listarPedidosEmAberto(ctx), listarOfertasAtivasAdmin(ctx), listarProdutosLiberados(ctx),
+  const [resumo, cadastros, emAberto, ofertas, produtosLiberados, categorias, produtosEditaveis, cds, campanhas, elegiveis] = await Promise.all([
+    resumoPainel(ctx), listarCadastrosPendentes(ctx),
+    listarPedidosEmAberto(ctx), listarOfertasAtivasAdmin(ctx), listarProdutosLiberados(ctx), listarCategoriasProduto(ctx), listarProdutosEditaveis(ctx),
+    listarCds(ctx), listarCampanhasAdmin(ctx), contarClientesElegiveis(ctx),
   ]);
   const whatsappConfigurado = !!numeroWhatsAppAltis();
   const podeLiberar = ctx.permissoes.has("produto.liberar_venda");
@@ -38,18 +43,17 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
           { rotulo: "Visão geral", href: "/admin", atual: true },
           { rotulo: "Pedidos e Pix", href: "/admin#pedidos" },
           { rotulo: "Ofertas", href: "/admin#ofertas" },
-          { rotulo: "Estoque e lotes", href: "/admin#estoque" },
           { rotulo: "Cadastros de clientes", href: "/admin#cadastros" },
-          { rotulo: "Produtos e preços" },
-          { rotulo: "Transferências entre CDs" },
-          { rotulo: "Financeiro e fiscal" },
-          { rotulo: "Usuários e auditoria" },
+          { rotulo: "Produtos e preços", href: "/admin#produtos" },
+          { rotulo: "Entrada de estoque", href: "/admin#entrada-estoque" },
         ]}
-        rodape={<><div style={{ color: "#fff", fontWeight: 600 }}>Carla Lima</div><div>Gestora · superadmin</div></>}
+        rodape={<div style={{ color: "#fff", fontWeight: 600 }}>Equipe Altis</div>}
       />
       <main className="conteudo">
-        <div className="aviso-demo" style={{ borderRadius: 8, textAlign: "left" }}>Ambiente de demonstração — CDs, lotes e empresas são fictícios.</div>
-
+        <header className="page-cabecalho">
+          <div><span className="page-eyebrow">OPERAÇÃO ALTIS PHARMA</span><h1>Painel administrativo</h1><p>Acompanhe pedidos, clientes, produtos e campanhas em um só lugar.</p></div>
+          <span className="chip admin-selo">Acesso administrativo</span>
+        </header>
         <section className="kpis" aria-label="Resumo">
           <div className="kpi"><div className="muted" style={{ fontSize: 13 }}>Pedidos hoje</div><div className="valor">{resumo.pedidosHoje}</div></div>
           <div className="kpi"><div className="muted" style={{ fontSize: 13 }}>Aguardando Pix ou aprovação</div><div className="valor">{emAberto.length}</div></div>
@@ -59,19 +63,19 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
 
         {!whatsappConfigurado && (
           <div role="alert" className="alerta-box">
-            O número de WhatsApp da Altis não está configurado (variável ALTIS_WHATSAPP). Os pedidos chegam aqui no painel, mas o botão do cliente não abre o WhatsApp.
+            Configure ALTIS_WHATSAPP para habilitar as consultas de frete no WhatsApp após finalizar o pedido.
           </div>
         )}
 
         <section id="pedidos" className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div>
+          <div className="admin-section-title">
             <h2 style={{ margin: 0, fontSize: 22 }}>Pedidos aguardando Pix ou aprovação</h2>
             <div className="muted" style={{ fontSize: 14 }}>
-              O cliente envia o pedido para o WhatsApp da Altis e recebe a chave Pix por lá. Quando o Pix cair na conta, marque aqui.
+              Revise pedidos pendentes, registre o Pix recebido e acompanhe as aprovações. O cliente combina o frete pelo WhatsApp.
             </div>
           </div>
           {emAberto.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>Nenhum pedido esperando ação.</p>
+            <div className="empty-state"><span className="empty-state-icon">✓</span><span>Nenhum pedido aguardando ação.</span></div>
           ) : (
             <div className="tabela-box">
               <table className="tabela" style={{ minWidth: 820 }}>
@@ -80,7 +84,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
                     <th scope="col" style={{ width: "10%" }}>Pedido</th>
                     <th scope="col" style={{ width: "24%" }}>Cliente</th>
                     <th scope="col" style={{ width: "18%" }}>Status</th>
-                    <th scope="col" className="num" style={{ width: "13%" }}>Total</th>
+                    <th scope="col" className="num" style={{ width: "13%" }}>Subtotal</th>
                     <th scope="col" style={{ width: "13%" }}>Reserva até</th>
                     <th scope="col" style={{ width: "22%" }}><span className="muted">Ação</span></th>
                   </tr>
@@ -129,81 +133,59 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
               </div>
             ))}
           </div>
+          <div style={{ borderTop: "1px solid #e8edf3", paddingTop: 18, marginTop: 8, width: "100%" }}>
+            <h3 style={{ margin: "0 0 12px", fontSize: 18 }}>Campanhas promocionais por e-mail</h3>
+            {ctx.permissoes.has("oferta.publicar") ? <CampanhasEmail produtos={produtosLiberados} campanhas={campanhas} elegiveis={elegiveis} /> : <p className="muted">Sem permissão para publicar campanhas.</p>}
+          </div>
         </section>
 
-        <section id="estoque" className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, justifyContent: "space-between", alignItems: "center" }}>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 26 }}>Estoque por CD e lote</h1>
-              <div className="muted" style={{ fontSize: 14 }}>Disponível = físico − reservado − bloqueado. Lotes com menos de 30 dias não são vendidos.</div>
-            </div>
-            <nav aria-label="Filtrar por CD" className="filtros">
-              <Link className="filtro" href="/admin#estoque" aria-current={!cd ? "true" : undefined} scroll={false}>Todos os CDs</Link>
-              {cds.map((c) => (
-                <Link key={c.codigo} className="filtro" href={`/admin?cd=${c.codigo}#estoque`} aria-current={cd === c.codigo ? "true" : undefined} scroll={false}>
-                  {c.nome.replace(/^CD /, "")}
-                </Link>
-              ))}
-            </nav>
+        <section id="produtos" className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="admin-section-title">
+            <h2 style={{ margin: 0, fontSize: 22 }}>Adicionar produto à vitrine</h2>
+            <div className="muted" style={{ fontSize: 14 }}>O novo produto fica visível no catálogo dos clientes aprovados que têm uma tabela de preço vigente.</div>
           </div>
-          <div className="tabela-box">
-            <table className="tabela" style={{ minWidth: 960 }}>
-              <thead>
-                <tr>
-                  <th scope="col" style={{ width: "22%" }}>Produto</th>
-                  <th scope="col" style={{ width: "10%" }}>CD</th>
-                  <th scope="col" style={{ width: "9%" }}>Lote</th>
-                  <th scope="col" style={{ width: "13%" }}>Validade</th>
-                  <th scope="col" className="num" style={{ width: "8%" }}>Físico</th>
-                  <th scope="col" className="num" style={{ width: "9%" }}>Reservado</th>
-                  <th scope="col" className="num" style={{ width: "9%" }}>Disponível</th>
-                  <th scope="col" style={{ width: "20%" }}>Venda do SKU</th>
-                </tr>
-              </thead>
-              <tbody>
-                {estoque.map((l) => {
-                  const vencendo = l.diasValidade < 90;
-                  const bloqueadoValidade = l.diasValidade < 30;
-                  return (
-                    <tr key={l.saldoId}>
-                      <th scope="row" style={{ fontWeight: 600 }}>
-                        {l.produto}
-                        <div className="muted" style={{ fontSize: 12, fontWeight: 400 }}>SKU {l.sku}</div>
-                      </th>
-                      <td>{l.cdNome.replace(/^CD /, "")}</td>
-                      <td>{l.lote}</td>
-                      <td>
-                        <span style={{ color: bloqueadoValidade ? "var(--erro)" : vencendo ? "var(--alerta)" : undefined, fontWeight: vencendo ? 600 : 400 }}>{l.validade}</span>
-                        {bloqueadoValidade && <div style={{ fontSize: 12, color: "var(--erro)" }}>fora de venda</div>}
-                        {!bloqueadoValidade && vencendo && <div style={{ fontSize: 12, color: "var(--alerta)" }}>{l.diasValidade} dias</div>}
-                      </td>
-                      <td className="num">{l.fisico}</td>
-                      <td className="num">{l.reservado}</td>
-                      <td className="num" style={{ fontWeight: 600 }}>{l.liberadoVenda && !bloqueadoValidade ? l.disponivel : 0}</td>
-                      <td>
-                        <BotaoLiberacao produtoId={l.produtoId} produto={l.produto} liberado={l.liberadoVenda} podeAlterar={podeLiberar} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="muted" style={{ fontSize: 13 }}>A chave de venda vale para o SKU em todos os CDs. Toda mudança exige justificativa e fica registrada na auditoria.</div>
+          {podeLiberar ? <NovoProduto categorias={categorias} /> : <p className="muted" style={{ margin: 0 }}>Sem permissão para adicionar produtos ao catálogo.</p>}
+          {podeLiberar && <div style={{ marginTop: 12 }}>
+            <h3 style={{ margin: "0 0 8px", fontSize: 18 }}>Editar produtos existentes</h3>
+            <EditarProdutos produtos={produtosEditaveis} />
+          </div>}
         </section>
+
+        {ctx.permissoes.has("estoque.ajustar") && <section id="entrada-estoque" className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 22 }}>Entrada de estoque</h2>
+            <p className="muted" style={{ margin: "5px 0 0", fontSize: 14 }}>Informe quantidade, lote e validade. O saldo disponível é atualizado automaticamente conforme os clientes confirmam pedidos.</p>
+          </div>
+          {cds.length === 0 && <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 14, background: "#f7f9fc", borderRadius: 12 }}>
+            <strong style={{ fontSize: 14 }}>Cadastre o primeiro centro de distribuição</strong>
+            <NovoCentro />
+          </div>}
+          <EntradaEstoque produtos={produtosLiberados} cds={cds} />
+        </section>}
 
         <section id="cadastros" className="card" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <h2 style={{ margin: "0 0 8px", fontSize: 22 }}>Cadastros para analisar</h2>
-          {cadastros.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhum cadastro pendente.</p>}
+          {cadastros.length === 0 && <div className="empty-state"><span className="empty-state-icon">✓</span><span>Nenhum cadastro pendente de análise.</span></div>}
           {cadastros.map((k) => {
             const s = STATUS_CADASTRO[k.status];
             return (
               <div key={k.id} className="linha-produto" style={{ alignItems: "flex-start" }}>
                 <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                  <div style={{ fontWeight: 600 }}>{k.razaoSocial}</div>
+                  <div style={{ fontWeight: 600 }}>{k.nomeContato ?? k.razaoSocial}</div>
                   <div className="muted" style={{ fontSize: 13 }}>
-                    CNPJ {formatarCnpj(k.cnpj)} · {k.email ?? "sem e-mail"} · recebido em {dataCurta(k.recebidoEm)}
+                    {k.cnpj ? `CNPJ ${formatarCnpj(k.cnpj)}` : `CPF ${formatarCpf(k.cpf ?? "")}`} · {k.email ?? "sem e-mail"} · recebido em {dataCurta(k.recebidoEm)}
                   </div>
+                  <div className="muted" style={{ fontSize: 13 }}>{k.telefone}{k.estadoAtuacao ? ` · atuação: ${k.estadoAtuacao}` : ""}{k.instagram ? ` · @${k.instagram.replace(/^@/, "")}` : ""}</div>
+                  <details style={{ marginTop: 8, fontSize: 13 }}>
+                    <summary style={{ cursor: "pointer", color: "var(--azul)", fontWeight: 600 }}>Documentos enviados ({k.documentos.length})</summary>
+                    {k.documentos.length ? <ul style={{ margin: "8px 0 0", paddingLeft: 20, display: "grid", gap: 6 }}>
+                      {k.documentos.map((d) => <li key={d.id}>
+                        <span>{d.tipo === "identificacao" ? "Identificação" : "Complementar"}: {d.nome ?? "Documento legado"}</span>
+                        {d.disponivel && <a href={`/api/admin/documentos/${d.id}`} target="_blank" rel="noopener noreferrer" style={{ marginLeft: 8 }}>Visualizar</a>}
+                        {!d.disponivel && <span className="muted"> · arquivo não disponível para visualização</span>}
+                      </li>)}
+                    </ul> : <p className="muted" style={{ margin: "8px 0 0" }}>Nenhum documento anexado.</p>}
+                  </details>
                 </div>
                 <span className="chip" style={{ background: s?.fundo, color: s?.cor }}>{s?.rotulo ?? k.status}</span>
                 {podeAprovar && <DecisaoCadastro empresaId={k.id} statusAtual={k.status} />}

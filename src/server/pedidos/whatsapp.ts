@@ -4,17 +4,14 @@ import { AcessoNegadoError } from "../auth/permissoes";
 import { soDigitos } from "../util";
 
 /**
- * Envio do pedido para o WhatsApp da Altis.
+ * Consulta manual de frete pelo WhatsApp da Altis.
  *
  * Como funciona hoje (sem custo, sem cadastro na Meta): o portal monta a
- * mensagem e abre um link wa.me já preenchido. O cliente toca em "enviar" e a
- * conversa começa no WhatsApp da Altis, que responde com a chave Pix.
- * O pedido já está gravado e com estoque reservado ANTES do envio: se o cliente
- * não enviar, ele aparece do mesmo jeito no painel.
+ * mensagem e abre um link wa.me já preenchido. O cliente toca em "enviar" para
+ * iniciar a conversa; o cliente e a Altis combinam o valor e o prazo do frete.
  *
- * PONTO DE INTEGRAÇÃO (opcional): para a Altis receber o pedido automaticamente,
- * sem depender do toque do cliente, usar a WhatsApp Business Cloud API
- * (exige conta Business verificada, modelo de mensagem aprovado e tem custo por conversa).
+ * PONTO DE INTEGRAÇÃO: este módulo centraliza a montagem da mensagem e do link.
+ * Um chatbot futuro poderá substituir o destino sem alterar os componentes do portal.
  */
 
 /** Número da Altis em formato internacional só com dígitos, ex.: 5585998279694. */
@@ -23,45 +20,34 @@ export function numeroWhatsAppAltis(): string | null {
   return n.length >= 12 && n.length <= 13 ? n : null;
 }
 
-const reais = (c: number) => (c / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const cepFmt = (c: string) => c.replace(/^(\d{5})(\d{3})$/, "$1-$2");
 const cnpjFmt = (c: string) => c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+const cpfFmt = (c: string) => c.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
 
 export interface DadosMensagem {
   numero: number;
   razaoSocial: string;
   cnpj: string;
   comprador: string;
-  itens: { descricao: string; sku: string; quantidade: number; precoUnitarioCentavos: number }[];
-  subtotalCentavos: number;
-  freteCentavos: number;
-  servicoFrete: string | null;
-  prazoDias: number | null;
+  cpf?: string;
+  itens: { descricao: string; sku: string; quantidade: number }[];
   cep: string | null;
-  cd: string | null;
-  aguardandoAprovacao: boolean;
+  endereco?: string | null;
 }
 
-export function montarMensagemPedido(d: DadosMensagem): string {
+export function montarMensagemConsultaFrete(d: DadosMensagem): string {
   const linhas = [
-    `*Novo pedido #${d.numero} — Altis Pharma*`,
+    `Olá! Gostaria de consultar o frete com a Altis Pharma.`,
+    `Pedido: #${d.numero}`,
     ``,
     `*Cliente:* ${d.razaoSocial}`,
-    `*CNPJ:* ${cnpjFmt(d.cnpj)}`,
+    ...(d.cnpj ? [`*CNPJ:* ${cnpjFmt(d.cnpj)}`] : d.cpf ? [`*CPF:* ${cpfFmt(d.cpf)}`] : []),
     `*Comprador:* ${d.comprador}`,
     ``,
-    `*Itens*`,
-    ...d.itens.map((i) => `• ${i.quantidade} × ${i.descricao} (SKU ${i.sku}) — ${reais(i.quantidade * i.precoUnitarioCentavos)}`),
+    `*Produtos para cotação*`,
+    ...d.itens.map((i) => `• ${i.quantidade} × ${i.descricao} (SKU ${i.sku})`),
     ``,
-    `Subtotal: ${reais(d.subtotalCentavos)}`,
-    `Frete: ${reais(d.freteCentavos)}${d.servicoFrete ? ` (${d.servicoFrete}${d.prazoDias ? `, ${d.prazoDias} ${d.prazoDias === 1 ? "dia útil" : "dias úteis"}` : ""})` : ""}`,
-    `*Total: ${reais(d.subtotalCentavos + d.freteCentavos)}*`,
-    ``,
-    `Entrega: CEP ${d.cep ? cepFmt(d.cep) : "—"}${d.cd ? ` · sai do ${d.cd}` : ""}`,
-    ``,
-    d.aguardandoAprovacao
-      ? `Pedido acima do limite: aguardo a aprovação e a chave Pix.`
-      : `Aguardo a chave Pix para pagamento. O estoque fica reservado por 3 dias úteis.`,
+    ...(d.endereco ? [`*Endereço de entrega:* ${d.endereco}`] : d.cep ? [`CEP para consulta: ${cepFmt(d.cep)}`] : []),
   ];
   return linhas.join("\n");
 }
@@ -72,32 +58,31 @@ export function linkWhatsApp(numero: string, texto: string): string {
 
 async function carregarDados(db: PoolClient, pedidoId: string, empresaId?: string): Promise<DadosMensagem | null> {
   const { rows } = await db.query<{
-    numero: string; razao_social: string; cnpj: string; email: string; subtotal_centavos: string; frete_centavos: string;
-    servico_frete: string | null; prazo_frete_dias: number | null; cep_entrega: string | null; cd: string | null; status: string;
+    numero: string; razao_social: string; cnpj: string | null; cpf: string | null; email: string; cep_entrega: string | null;
+    logradouro: string | null; endereco_numero: string | null; complemento: string | null; cidade: string | null; uf: string | null;
   }>(
-    `SELECT p.numero, e.razao_social, e.cnpj, u.email, p.subtotal_centavos, p.frete_centavos, p.servico_frete,
-            p.prazo_frete_dias, p.cep_entrega, cd.nome AS cd, p.status::text
+    `SELECT p.numero, e.razao_social, e.cnpj, e.cpf, u.email, p.cep_entrega,
+            en.logradouro, en.numero AS endereco_numero, en.complemento, en.cidade, en.uf
        FROM pedido p
        JOIN empresa e ON e.id = p.empresa_id
        JOIN usuario u ON u.id = p.usuario_id
-       LEFT JOIN centro_distribuicao cd ON cd.id = p.cd_id
+       LEFT JOIN endereco en ON en.id = p.endereco_entrega_id AND en.empresa_id = p.empresa_id
       WHERE p.id = $1 AND ($2::uuid IS NULL OR p.empresa_id = $2)`,
     [pedidoId, empresaId ?? null],
   );
   const p = rows[0];
   if (!p) return null;
-  const itens = await db.query<{ descricao: string; sku: string; quantidade: number; preco_unitario_centavos: string }>(
-    `SELECT pr.descricao, pr.sku, pi.quantidade, pi.preco_unitario_centavos
+  const itens = await db.query<{ descricao: string; sku: string; quantidade: number }>(
+    `SELECT pr.descricao, pr.sku, pi.quantidade
        FROM pedido_item pi JOIN produto pr ON pr.id = pi.produto_id
       WHERE pi.pedido_id = $1 ORDER BY pr.descricao`,
     [pedidoId],
   );
   return {
-    numero: Number(p.numero), razaoSocial: p.razao_social, cnpj: p.cnpj, comprador: p.email,
-    itens: itens.rows.map((i) => ({ descricao: i.descricao, sku: i.sku, quantidade: i.quantidade, precoUnitarioCentavos: Number(i.preco_unitario_centavos) })),
-    subtotalCentavos: Number(p.subtotal_centavos), freteCentavos: Number(p.frete_centavos),
-    servicoFrete: p.servico_frete, prazoDias: p.prazo_frete_dias, cep: p.cep_entrega, cd: p.cd,
-    aguardandoAprovacao: p.status === "aguardando_aprovacao",
+    numero: Number(p.numero), razaoSocial: p.razao_social, cnpj: p.cnpj ?? "", cpf: p.cpf ?? undefined, comprador: p.email,
+    itens: itens.rows.map((i) => ({ descricao: i.descricao, sku: i.sku, quantidade: i.quantidade })),
+    cep: p.cep_entrega,
+    endereco: p.logradouro ? [p.logradouro, p.endereco_numero, p.complemento, p.cidade, p.uf, p.cep_entrega ? cepFmt(p.cep_entrega) : null].filter(Boolean).join(", ") : null,
   };
 }
 
@@ -106,7 +91,7 @@ export async function linkDoPedidoNaTransacao(db: PoolClient, pedidoId: string, 
   const numero = numeroWhatsAppAltis();
   if (!numero) return null;
   const dados = await carregarDados(db, pedidoId, empresaId);
-  return dados ? linkWhatsApp(numero, montarMensagemPedido(dados)) : null;
+  return dados ? linkWhatsApp(numero, montarMensagemConsultaFrete(dados)) : null;
 }
 
 /** Link para reenviar um pedido existente (botão na lista de pedidos). Só o dono do pedido. */
@@ -116,6 +101,6 @@ export async function linkDoPedido(ctx: ContextoRequisicao, pedidoId: string): P
     const numero = numeroWhatsAppAltis();
     const dados = await carregarDados(db, pedidoId, ctx.empresaId);
     if (!dados) throw new AcessoNegadoError("Pedido não encontrado");
-    return numero ? linkWhatsApp(numero, montarMensagemPedido(dados)) : null;
+    return numero ? linkWhatsApp(numero, montarMensagemConsultaFrete(dados)) : null;
   });
 }

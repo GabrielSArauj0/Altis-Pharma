@@ -124,6 +124,8 @@ export async function cancelarPedido(ctx: ContextoRequisicao, pedidoId: string, 
     );
     const p = rows[0];
     if (!p) throw new AcessoNegadoError("Pedido não encontrado");
+    // Cancelamento repetido (por clique duplo ou tela desatualizada) já atingiu o estado desejado.
+    if (p.status === "cancelado") return;
     const permitidos = ctx.tipo === "interno" ? ALTIS_PODE_CANCELAR : CLIENTE_PODE_CANCELAR;
     if (!permitidos.has(p.status)) throw new TransicaoInvalidaError(`Não é possível cancelar em ${p.status}`);
 

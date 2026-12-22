@@ -11,6 +11,7 @@ export interface ProdutoPublico {
   descricao: string;
   apresentacao: string | null;
   categoria: string;
+  imagemUrl: string | null;
 }
 
 /** Catálogo do site público: nunca traz preço, estoque ou condição comercial. */
@@ -21,13 +22,35 @@ export async function listarCatalogoPublico(categoria?: string): Promise<{ produ
       WHERE p.liberado_venda AND p.ativo ORDER BY c.nome`,
   );
   const { rows } = await pool.query<ProdutoPublico>(
-    `SELECT p.id, p.sku, p.descricao, p.apresentacao, c.nome AS categoria
+    `SELECT p.id, p.sku, p.descricao, p.apresentacao, p.imagem_url AS "imagemUrl", c.nome AS categoria
        FROM produto p JOIN categoria c ON c.id = p.categoria_id
       WHERE p.liberado_venda AND p.ativo AND ($1::text IS NULL OR c.nome = $1)
       ORDER BY c.nome, p.descricao`,
     [categoria ?? null],
   );
   return { produtos: rows, categorias: cats.rows.map((c) => c.nome) };
+}
+
+export interface ProdutoVitrine extends ProdutoPublico {
+  vendas: number;
+  oferta: { titulo: string; fim: string } | null;
+}
+
+/** Metadados comerciais públicos não sensíveis para ordenar a vitrine; preços continuam privados. */
+export async function listarVitrinePublica(): Promise<{ produtos: ProdutoVitrine[]; categorias: string[] }> {
+  const catalogo = await listarCatalogoPublico();
+  if (!catalogo.produtos.length) return { produtos: [], categorias: catalogo.categorias };
+  const ids = catalogo.produtos.map((p) => p.id);
+  const { rows } = await getPool().query<{ id: string; vendas: string; titulo: string | null; fim: Date | null }>(
+    `SELECT p.id,
+            (SELECT count(*) FROM pedido_item pi JOIN pedido pe ON pe.id=pi.pedido_id WHERE pi.produto_id=p.id AND pe.status='entregue') AS vendas,
+            o.titulo, o.fim
+       FROM produto p
+       LEFT JOIN LATERAL (SELECT titulo,fim FROM oferta WHERE produto_id=p.id AND ativa AND inicio<=now() AND fim>now() ORDER BY preco_oferta_centavos NULLS LAST LIMIT 1) o ON true
+      WHERE p.id=ANY($1::uuid[])`, [ids],
+  );
+  const detalhes = new Map(rows.map((r) => [r.id, r]));
+  return { categorias: catalogo.categorias, produtos: catalogo.produtos.map((p) => { const d = detalhes.get(p.id); return { ...p, vendas: Number(d?.vendas ?? 0), oferta: d?.titulo && d.fim ? { titulo: d.titulo, fim: d.fim.toISOString() } : null }; }) };
 }
 
 export interface ProdutoCliente extends ProdutoPublico {
@@ -93,8 +116,8 @@ export async function listarCatalogoCliente(ctx: ContextoRequisicao): Promise<Pr
     const precos = await precosDeTabela(db, ctx.empresaId);
     if (precos.size === 0) return [];
     const ofertas = await ofertasAtivasPorProduto(db, [...precos.keys()]);
-    const { rows } = await db.query<ProdutoPublico & { disponivel: string }>(
-      `SELECT p.id, p.sku, p.descricao, p.apresentacao, c.nome AS categoria,
+    const { rows } = await db.query<Omit<ProdutoPublico, "oferta" | "vendas"> & { disponivel: string }>(
+    `SELECT p.id, p.sku, p.descricao, p.apresentacao, p.imagem_url AS "imagemUrl", c.nome AS categoria,
               coalesce(sum(s.fisico - s.reservado - s.bloqueado - s.avariado)
                        FILTER (WHERE l.status = 'liberado' AND l.validade >= current_date + $2::int AND cd.ativo), 0) AS disponivel
          FROM produto p

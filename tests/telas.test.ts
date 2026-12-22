@@ -6,13 +6,15 @@ import type { Pool } from "pg";
 import { prepararBanco } from "./setup";
 import { seed, cnpjCom } from "../scripts/seed";
 import type { ContextoRequisicao } from "@/server/db/pool";
-import { listarCatalogoPublico, listarCatalogoCliente } from "@/server/catalogo/catalogo";
-import { criarPedidoDoCarrinho, cotarCarrinho, SemCdCompletoError, listarPedidosDoCliente } from "@/server/pedidos/carrinho";
+import { listarCatalogoPublico, listarCatalogoCliente, listarVitrinePublica } from "@/server/catalogo/catalogo";
+import { criarPedidoDoCarrinho, SemCdCompletoError, listarPedidosDoCliente } from "@/server/pedidos/carrinho";
 import { solicitarCadastro, CadastroDuplicadoError } from "@/server/cadastro/solicitar";
-import { decidirCadastro, alterarLiberacaoVenda, listarCadastrosPendentes, resumoPainel } from "@/server/admin/painel";
+import { criarProdutoCatalogo, editarProdutoCatalogo } from "@/server/admin/produtos";
+import { decidirCadastro, alterarLiberacaoVenda, listarCadastrosPendentes, resumoPainel, registrarEntradaEstoque } from "@/server/admin/painel";
 import { AcessoNegadoError } from "@/server/auth/permissoes";
 import { assinarSessao, verificarSessao, contextoDoUsuario } from "@/server/auth/sessao";
 import { cnpjValido } from "@/server/util";
+import { POST as autenticarGoogle } from "@/app/api/auth/google/route";
 
 process.env.SESSION_SECRET = "segredo-de-teste-com-mais-de-32-caracteres!!";
 
@@ -61,15 +63,51 @@ describe("sessão", () => {
     const u = await umValor<{ id: string }>(`INSERT INTO usuario (email, hash_senha, ativo) VALUES ('inativo@x.br','!',false) RETURNING id`);
     expect(await contextoDoUsuario(u.id)).toBeNull();
   });
+
+  it("primeiro login Google do e-mail configurado cria o único acesso superadmin", async () => {
+    const fetchAnterior = globalThis.fetch;
+    const adminAnterior = process.env.ALTIS_ADMIN_EMAIL;
+    const apiAnterior = process.env.FIREBASE_WEB_API_KEY;
+    process.env.ALTIS_ADMIN_EMAIL = "elenrebeca280@gmail.com";
+    process.env.FIREBASE_WEB_API_KEY = "firebase-test-key";
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      users: [{ localId: "firebase-admin-test", email: "elenrebeca280@gmail.com", emailVerified: true }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+    try {
+      const resposta = await autenticarGoogle(new Request("http://localhost/api/auth/google", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ firebaseToken: "token-de-teste" }),
+      }));
+      expect(resposta.status).toBe(200);
+      const usuario = await umValor<{ id: string }>(`SELECT id FROM usuario WHERE email = 'elenrebeca280@gmail.com'`);
+      const ctx = await contextoDoUsuario(usuario.id);
+      expect(ctx?.tipo).toBe("interno");
+      expect(ctx?.tipo === "interno" && ctx.permissoes.has("cliente.aprovar")).toBe(true);
+    } finally {
+      globalThis.fetch = fetchAnterior;
+      if (adminAnterior === undefined) delete process.env.ALTIS_ADMIN_EMAIL;
+      else process.env.ALTIS_ADMIN_EMAIL = adminAnterior;
+      if (apiAnterior === undefined) delete process.env.FIREBASE_WEB_API_KEY;
+      else process.env.FIREBASE_WEB_API_KEY = apiAnterior;
+    }
+  });
 });
 
 describe("catálogo", () => {
+  it("vitrine pública mostra categorias, ofertas e popularidade sem expor preços", async () => {
+    const { produtos, categorias } = await listarVitrinePublica();
+    expect(categorias.length).toBeGreaterThan(0);
+    expect(produtos.length).toBeGreaterThan(0);
+    expect(produtos.every((p) => Number.isFinite(p.vendas) && (p.oferta === null || Boolean(p.oferta.titulo)))).toBe(true);
+    expect(produtos.every((p) => !("precoCentavos" in p) && !("disponivel" in p))).toBe(true);
+  });
+
   it("público não expõe preço, estoque nem SKU bloqueado", async () => {
     const { produtos } = await listarCatalogoPublico();
     expect(produtos.length).toBe(5);
     expect(produtos.map((p) => p.sku)).not.toContain("400092");
     for (const p of produtos) {
-      expect(Object.keys(p).sort()).toEqual(["apresentacao", "categoria", "descricao", "id", "sku"]);
+      expect(Object.keys(p).sort()).toEqual(["apresentacao", "categoria", "descricao", "id", "imagemUrl", "sku"]);
     }
   });
 
@@ -88,16 +126,18 @@ describe("catálogo", () => {
 });
 
 describe("carrinho → pedido", () => {
-  it("cria e confirma o pedido no CD que tem tudo, com preço da tabela e frete do servidor", async () => {
+  it("cria e confirma o pedido no CD que tem tudo sem calcular frete", async () => {
     const r = await criarPedidoDoCarrinho(ana, {
       itens: [{ produtoId: prod["100231"], quantidade: 10 }, { produtoId: prod["100377"], quantidade: 5 }],
-      cep: "60110-000", servico: "rodoviario",
+      cep: "60110-000",
     }, "k-1");
     expect(r.status).toBe("aguardando_pagamento");
     expect(r.cd).toBe("CD Fortaleza");
-    const p = await umValor<{ subtotal_centavos: string; frete_centavos: string; cep_entrega: string }>(`SELECT * FROM pedido WHERE id = $1`, [r.pedidoId]);
+    const p = await umValor<{ subtotal_centavos: string; frete_centavos: string; cep_entrega: string; servico_frete: string | null }>(`SELECT * FROM pedido WHERE id = $1`, [r.pedidoId]);
     expect(Number(p.subtotal_centavos)).toBe(10 * 890 + 5 * 1290);
-    expect(r.totalCentavos).toBe(Number(p.subtotal_centavos) + Number(p.frete_centavos));
+    expect(Number(p.frete_centavos)).toBe(0);
+    expect(p.servico_frete).toBeNull();
+    expect(r.totalCentavos).toBe(Number(p.subtotal_centavos));
     expect(p.cep_entrega).toBe("60110000");
     expect(await reservadoNoCd("100231", "FOR")).toBe(60 + 10);
   });
@@ -105,7 +145,7 @@ describe("carrinho → pedido", () => {
   it("escolhe outro CD quando o primeiro não tem a quantidade", async () => {
     const r = await criarPedidoDoCarrinho(ana, {
       itens: [{ produtoId: prod["300512"], quantidade: 150 }, { produtoId: prod["100377"], quantidade: 50 }],
-      cep: "40000-000", servico: "expresso",
+      cep: "40000-000",
     }, "k-2");
     expect(r.cd).toBe("CD Salvador");
   });
@@ -113,33 +153,27 @@ describe("carrinho → pedido", () => {
   it("recusa quando nenhum CD tem todos os itens, sem gravar nada", async () => {
     const antes = Number((await umValor<{ n: string }>(`SELECT count(*) AS n FROM pedido`)).n);
     await expect(criarPedidoDoCarrinho(ana, {
-      itens: [{ produtoId: prod["300457"], quantidade: 5 }], cep: "60000000", servico: "rodoviario",
+      itens: [{ produtoId: prod["300457"], quantidade: 5 }], cep: "60000000",
     }, "k-3")).rejects.toBeInstanceOf(SemCdCompletoError);
     expect(Number((await umValor<{ n: string }>(`SELECT count(*) AS n FROM pedido`)).n)).toBe(antes);
   });
 
   it("SKU bloqueado para venda não entra no pedido", async () => {
     await expect(criarPedidoDoCarrinho(ana, {
-      itens: [{ produtoId: prod["400092"], quantidade: 1 }], cep: "60000000", servico: "rodoviario",
+      itens: [{ produtoId: prod["400092"], quantidade: 1 }], cep: "60000000",
     }, "k-4")).rejects.toBeInstanceOf(SemCdCompletoError);
   });
 
   it("mesmo Idempotency-Key não cria pedido duplicado", async () => {
-    const entrada = { itens: [{ produtoId: prod["100231"], quantidade: 1 }], cep: "60000000", servico: "rodoviario" };
+    const entrada = { itens: [{ produtoId: prod["100231"], quantidade: 1 }], cep: "60000000" };
     const [a, b] = await Promise.all([criarPedidoDoCarrinho(ana, entrada, "dup"), criarPedidoDoCarrinho(ana, entrada, "dup")]);
     expect(a.numero).toBe(b.numero);
   });
 
   it("entrada inválida é recusada antes do banco", async () => {
-    await expect(criarPedidoDoCarrinho(ana, { itens: [], cep: "60000000", servico: "rodoviario" }, "x")).rejects.toThrow(/vazio/);
-    await expect(criarPedidoDoCarrinho(ana, { itens: [{ produtoId: prod["100231"], quantidade: -1 }], cep: "60000000", servico: "rodoviario" }, "x")).rejects.toThrow(/Quantidade/);
-    await expect(criarPedidoDoCarrinho(ana, { itens: [{ produtoId: prod["100231"], quantidade: 1 }], cep: "123", servico: "rodoviario" }, "x")).rejects.toThrow(/CEP/);
-  });
-
-  it("cotação mostra o CD de origem e duas opções", async () => {
-    const c = await cotarCarrinho(ana, [{ produtoId: prod["100231"], quantidade: 2 }], "60000-000");
-    expect(c.cd.codigo).toBe("FOR");
-    expect(c.opcoes).toHaveLength(2);
+    await expect(criarPedidoDoCarrinho(ana, { itens: [] }, "x")).rejects.toThrow(/vazio/);
+    await expect(criarPedidoDoCarrinho(ana, { itens: [{ produtoId: prod["100231"], quantidade: -1 }] }, "x")).rejects.toThrow(/Quantidade/);
+    await expect(criarPedidoDoCarrinho(ana, { itens: [{ produtoId: prod["100231"], quantidade: 1 }], cep: "123" }, "x")).rejects.toThrow(/CEP/);
   });
 
   it("lista de pedidos do cliente traz os pedidos criados", async () => {
@@ -157,19 +191,46 @@ describe("cadastro público", () => {
 
   it("aceita solicitação válida e recusa CNPJ repetido", async () => {
     const cnpj = cnpjCom("555666770001");
-    const r = await solicitarCadastro({ cnpj, razaoSocial: "Nova Farmácia", email: "Compras@Nova.com.br" });
+    const endereco = { cep: "60110-000", logradouro: "Rua Exemplo", numero: "123", cidade: "Fortaleza", uf: "CE" };
+    const r = await solicitarCadastro({ cnpj, razaoSocial: "Nova Farmácia", email: "Compras@Nova.com.br", ...endereco });
     expect(r.protocolo).toMatch(/^ALT-\d{4}-[0-9A-F]{8}$/);
     const e = await umValor<{ status: string; email_contato: string }>(`SELECT status, email_contato FROM empresa WHERE cnpj = $1`, [cnpj]);
     expect(e).toEqual({ status: "recebido", email_contato: "compras@nova.com.br" });
-    await expect(solicitarCadastro({ cnpj, razaoSocial: "Outra", email: "a@b.com" })).rejects.toBeInstanceOf(CadastroDuplicadoError);
+    await expect(solicitarCadastro({ cnpj, razaoSocial: "Outra", email: "a@b.com", ...endereco })).rejects.toBeInstanceOf(CadastroDuplicadoError);
   });
 
   it("recusa CNPJ inválido", async () => {
-    await expect(solicitarCadastro({ cnpj: "12345678000100", razaoSocial: "X Ltda", email: "a@b.com" })).rejects.toThrow(/CNPJ/);
+    await expect(solicitarCadastro({ cnpj: "12345678000100", razaoSocial: "X Ltda", email: "a@b.com", cep: "60110-000", logradouro: "Rua X", numero: "1", cidade: "Fortaleza", uf: "CE" })).rejects.toThrow(/CNPJ/);
   });
 });
 
 describe("painel", () => {
+  it("admin cria produto liberado com preço nas tabelas vigentes e ele aparece para clientes com acesso", async () => {
+    const categoriaId = (await umValor<{ id: string }>(`SELECT id FROM categoria LIMIT 1`)).id;
+    const criado = await criarProdutoCatalogo(carla, {
+      descricao: "Produto de demonstração", apresentacao: "Caixa com 10 unidades", categoriaId, precoCentavos: 1290,
+      imagemUrl: "https://altis.example/produto.webp",
+    });
+    expect(criado.sku).toMatch(/^ALT-[A-F0-9]{12}$/);
+    const catalogo = await listarCatalogoCliente(ana);
+    expect(catalogo.find((p) => p.sku === criado.sku)?.precoCentavos).toBe(1290);
+    expect(catalogo.find((p) => p.sku === criado.sku)?.imagemUrl).toBe("https://altis.example/produto.webp");
+    await registrarEntradaEstoque(carla, { produtoId: criado.produtoId, cdCodigo: "FOR", lote: "NOVO-TESTE-1", validade: "2035-12-31", quantidade: 12 });
+    expect((await listarCatalogoCliente(ana)).find((p) => p.id === criado.produtoId)?.disponivel).toBe(12);
+    await criarPedidoDoCarrinho(ana, { itens: [{ produtoId: criado.produtoId, quantidade: 3 }], cep: "60110000" }, "entrada-estoque-produto");
+    expect((await listarCatalogoCliente(ana)).find((p) => p.id === criado.produtoId)?.disponivel).toBe(9);
+    await editarProdutoCatalogo(carla, criado.produtoId, { descricao: "Produto renomeado", imagemUrl: "https://altis.example/novo.webp" });
+    const editado = (await listarCatalogoCliente(ana)).find((p) => p.id === criado.produtoId);
+    expect(editado?.descricao).toBe("Produto renomeado");
+    expect(editado?.imagemUrl).toBe("https://altis.example/novo.webp");
+    const outro = await criarProdutoCatalogo(carla, { descricao: "Outro produto", categoriaId, precoCentavos: 990 });
+    expect(outro.sku).not.toBe(criado.sku);
+  });
+
+  it("cliente não pode cadastrar produto", async () => {
+    await expect(criarProdutoCatalogo(ana, { descricao: "Produto", categoriaId: "00000000-0000-0000-0000-000000000000", precoCentavos: 100 })).rejects.toBeInstanceOf(AcessoNegadoError);
+  });
+
   it("cliente não acessa ações do painel", async () => {
     await expect(resumoPainel(ana)).rejects.toBeInstanceOf(AcessoNegadoError);
     await expect(alterarLiberacaoVenda(ana, prod["400092"]!, true, "x")).rejects.toBeInstanceOf(AcessoNegadoError);
