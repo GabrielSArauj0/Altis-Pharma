@@ -103,3 +103,4 @@ tests/                testes contra PostgreSQL real
 - **Dinheiro em centavos** (`bigint`). **Saldo nunca muda sem movimentação** registrada.
 - **Três barreiras contra venda acima do estoque**: trava de linha, ordem fixa de travamento e restrição `CHECK` no banco.
 - A aplicação conecta com o papel `altis_app` (não é superusuário), por isso o RLS vale. **Troque a senha padrão.**
+# altis-pharma-platform
